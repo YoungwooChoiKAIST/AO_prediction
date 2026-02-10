@@ -1,0 +1,7 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Run artifacts
+runs/*/models/
+*.pkl

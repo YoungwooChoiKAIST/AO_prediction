@@ -1,0 +1,5 @@
+# Optional dependencies if you prefer sklearn/pandas implementations.
+# The included code runs with Python stdlib only in constrained environments.
+pandas>=2.0
+numpy>=1.26
+scikit-learn>=1.4
