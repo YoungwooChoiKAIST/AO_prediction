@@ -1,0 +1,10 @@
+{
+  "data_path": "properties_database_STAR_MISSE2_Filtered.csv",
+  "target_col": "MISSE-2 erosion yield (cm^3/atom)",
+  "seed": 42,
+  "n_splits": 5,
+  "output_dir": "runs",
+  "n_rows": 38,
+  "n_features": 29,
+  "feature_select_k": 12
+}
