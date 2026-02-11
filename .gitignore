@@ -4,4 +4,5 @@ __pycache__/
 
 # Run artifacts
 runs/*/models/
+runs/*
 *.pkl
