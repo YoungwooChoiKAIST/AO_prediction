@@ -20,6 +20,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--n_splits", type=int, default=5)
     parser.add_argument("--output_dir", default="runs")
+    parser.add_argument("--feature_select_k", type=int, default=None)
     return parser.parse_args()
 
 
@@ -35,6 +36,7 @@ def main() -> None:
         "output_dir": args.output_dir,
         "n_rows": ds.n_rows,
         "n_features": len(ds.feature_names),
+        "feature_select_k": args.feature_select_k,
     }
 
     run_path = run_experiment(
@@ -46,6 +48,7 @@ def main() -> None:
         config=config,
         seed=args.seed,
         n_splits=args.n_splits,
+        feature_select_k=args.feature_select_k,
     )
 
     print(f"\nRun complete. Artifacts: {run_path}")

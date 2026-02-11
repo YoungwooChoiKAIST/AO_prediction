@@ -54,6 +54,35 @@ def kfold_indices(n_samples: int, n_splits: int, seed: int) -> List[Tuple[List[i
     return folds
 
 
+def _std(values: List[float]) -> float:
+    mean = sum(values) / len(values)
+    return math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
+
+
+def _corr(x: List[float], y: List[float]) -> float:
+    mx = sum(x) / len(x)
+    my = sum(y) / len(y)
+    num = sum((a - mx) * (b - my) for a, b in zip(x, y))
+    den_x = math.sqrt(sum((a - mx) ** 2 for a in x))
+    den_y = math.sqrt(sum((b - my) ** 2 for b in y))
+    if den_x == 0.0 or den_y == 0.0:
+        return 0.0
+    return num / (den_x * den_y)
+
+
+def select_k_best_indices(X: List[List[float]], y: List[float], k: int | None) -> List[int]:
+    n_features = len(X[0])
+    if k is None or k <= 0 or k >= n_features:
+        return list(range(n_features))
+    cols = [[row[j] for row in X] for j in range(n_features)]
+    ranked = sorted(range(n_features), key=lambda j: abs(_corr(cols[j], y)), reverse=True)
+    return ranked[:k]
+
+
+def project_features(X: List[List[float]], selected: List[int]) -> List[List[float]]:
+    return [[row[j] for j in selected] for row in X]
+
+
 def cross_validate(
     X: List[List[float]],
     y: List[float],
@@ -61,6 +90,7 @@ def cross_validate(
     seed: int,
     n_splits: int,
     params: Dict[str, float | int] | None = None,
+    feature_select_k: int | None = None,
 ) -> CVResult:
     folds = kfold_indices(len(X), n_splits=n_splits, seed=seed)
     oof = [0.0] * len(y)
@@ -71,6 +101,10 @@ def cross_validate(
         y_train = [y[i] for i in train_idx]
         X_test = [X[i] for i in test_idx]
         y_test = [y[i] for i in test_idx]
+
+        selected = select_k_best_indices(X_train, y_train, feature_select_k)
+        X_train = project_features(X_train, selected)
+        X_test = project_features(X_test, selected)
 
         pre = fit_preprocessor(X_train)
         X_train_p = pre.transform(X_train)
@@ -103,11 +137,6 @@ def cross_validate(
     return CVResult(metrics_by_fold=fold_metrics, aggregate=agg, oof_predictions=oof)
 
 
-def _std(values: List[float]) -> float:
-    mean = sum(values) / len(values)
-    return math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
-
-
 def run_experiment(
     X: List[List[float]],
     y: List[float],
@@ -117,6 +146,7 @@ def run_experiment(
     config: Dict[str, object],
     seed: int,
     n_splits: int,
+    feature_select_k: int | None = None,
 ) -> Path:
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_path = Path(output_dir) / run_id
@@ -126,32 +156,19 @@ def run_experiment(
     metrics: Dict[str, object] = {"baseline": {}, "tuned": {}, "top2": []}
     oof_rows = []
 
-    # baseline sweep
     for model_name in registry:
-        cv = cross_validate(X, y, model_name=model_name, seed=seed, n_splits=n_splits)
+        cv = cross_validate(X, y, model_name=model_name, seed=seed, n_splits=n_splits, feature_select_k=feature_select_k)
         metrics["baseline"][model_name] = {
             "folds": cv.metrics_by_fold,
             "aggregate": cv.aggregate,
             "params": {},
         }
         for i in range(len(y)):
-            oof_rows.append(
-                {
-                    "row_id": i,
-                    "y_true": y[i],
-                    "y_pred": cv.oof_predictions[i],
-                    "stage": "baseline",
-                    "model": model_name,
-                }
-            )
+            oof_rows.append({"row_id": i, "y_true": y[i], "y_pred": cv.oof_predictions[i], "stage": "baseline", "model": model_name})
 
-    top2 = sorted(
-        metrics["baseline"].items(),
-        key=lambda kv: kv[1]["aggregate"]["rmse_mean"],
-    )[:2]
+    top2 = sorted(metrics["baseline"].items(), key=lambda kv: kv[1]["aggregate"]["rmse_mean"])[:2]
     metrics["top2"] = [name for name, _ in top2]
 
-    # tuning stage
     for model_name in metrics["top2"]:
         search = random_search_space(model_name)
         rnd = random.Random(seed)
@@ -161,43 +178,54 @@ def run_experiment(
         best_params = {}
         best_rmse = float("inf")
         for params in search:
-            cv = cross_validate(X, y, model_name=model_name, seed=seed, n_splits=n_splits, params=params)
-            current_rmse = cv.aggregate["rmse_mean"]
-            if current_rmse < best_rmse:
-                best_rmse = current_rmse
+            cv = cross_validate(
+                X,
+                y,
+                model_name=model_name,
+                seed=seed,
+                n_splits=n_splits,
+                params=params,
+                feature_select_k=feature_select_k,
+            )
+            if cv.aggregate["rmse_mean"] < best_rmse:
+                best_rmse = cv.aggregate["rmse_mean"]
                 best_params = params
 
-        best_cv = cross_validate(X, y, model_name=model_name, seed=seed, n_splits=n_splits, params=best_params)
-        metrics["tuned"][model_name] = {
-            "folds": best_cv.metrics_by_fold,
-            "aggregate": best_cv.aggregate,
-            "params": best_params,
-        }
+        best_cv = cross_validate(
+            X,
+            y,
+            model_name=model_name,
+            seed=seed,
+            n_splits=n_splits,
+            params=best_params,
+            feature_select_k=feature_select_k,
+        )
+        metrics["tuned"][model_name] = {"folds": best_cv.metrics_by_fold, "aggregate": best_cv.aggregate, "params": best_params}
         for i in range(len(y)):
-            oof_rows.append(
-                {
-                    "row_id": i,
-                    "y_true": y[i],
-                    "y_pred": best_cv.oof_predictions[i],
-                    "stage": "tuned",
-                    "model": model_name,
-                }
-            )
+            oof_rows.append({"row_id": i, "y_true": y[i], "y_pred": best_cv.oof_predictions[i], "stage": "tuned", "model": model_name})
 
-    # fit final tuned/baseline models on full data and save
     models_dir = run_path / "models"
     models_dir.mkdir(exist_ok=True)
-    pre = fit_preprocessor(X)
-    Xp = pre.transform(X)
+    selected = select_k_best_indices(X, y, feature_select_k)
+    selected_names = [feature_names[i] for i in selected]
+    X_selected = project_features(X, selected)
+    pre = fit_preprocessor(X_selected)
+    Xp = pre.transform(X_selected)
     for model_name in registry:
-        if model_name in metrics["tuned"]:
-            params = metrics["tuned"][model_name]["params"]
-        else:
-            params = {}
+        params = metrics["tuned"][model_name]["params"] if model_name in metrics["tuned"] else {}
         model = build_model(model_name, seed=seed, params=params)
         model.fit(Xp, y)
         with (models_dir / f"{model_name}.pkl").open("wb") as f:
-            pickle.dump({"model": model, "preprocessor": pre, "feature_names": feature_names}, f)
+            pickle.dump(
+                {
+                    "model": model,
+                    "preprocessor": pre,
+                    "feature_names": feature_names,
+                    "selected_features": selected,
+                    "selected_feature_names": selected_names,
+                },
+                f,
+            )
 
     with (run_path / "config.json").open("w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
@@ -206,7 +234,7 @@ def run_experiment(
         json.dump(metrics, f, indent=2)
 
     with (run_path / "feature_summary.json").open("w", encoding="utf-8") as f:
-        summary = feature_summary(feature_names, X, pre)
+        summary = feature_summary(selected_names, X_selected, pre)
         summary["missing_count"] = missing_stats
         json.dump(summary, f, indent=2)
 
@@ -249,13 +277,15 @@ def render_report(metrics: Dict[str, object]) -> str:
         lines.append(f"| {model_name} | `{params}` | {before:.4e} | {after:.4e} | {improvement:.4e} |")
 
     lines.extend(["", "## Stability Notes", ""])
+    flagged = False
     for model_name, record in metrics["baseline"].items():
         rmse_std = record["aggregate"]["rmse_std"]
         rmse_mean = record["aggregate"]["rmse_mean"]
         ratio = rmse_std / rmse_mean if rmse_mean != 0 else 0.0
         if ratio > 0.5:
+            flagged = True
             lines.append(f"- {model_name}: high fold variance detected (std/mean={ratio:.2f}); constrained tree depth/regularization used in defaults.")
-    if lines[-1] == "":
+    if not flagged:
         lines.append("- No major instability flags beyond expected small-sample variance.")
 
     return "\n".join(lines) + "\n"
