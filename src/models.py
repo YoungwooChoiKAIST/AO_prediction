@@ -296,11 +296,11 @@ class GradientBoostingRegressor(Regressor):
 def get_model_registry(seed: int) -> Dict[str, Regressor]:
     return {
         "LinearRegression": LinearRegression(),
-        "Ridge": RidgeRegression(alpha=0.2),
-        "Lasso": LassoRegression(alpha=0.01),
-        "ElasticNet": ElasticNetRegression(alpha=0.02, l1_ratio=0.4),
-        "RandomForestRegressor": RandomForestRegressor(n_estimators=60, max_depth=4, min_samples_split=3, random_state=seed),
-        "GradientBoostingRegressor": GradientBoostingRegressor(n_estimators=100, learning_rate=0.05, max_depth=2, random_state=seed),
+        "Ridge": RidgeRegression(alpha=0.5),
+        "Lasso": LassoRegression(alpha=0.02),
+        "ElasticNet": ElasticNetRegression(alpha=0.05, l1_ratio=0.7),
+        "RandomForestRegressor": RandomForestRegressor(n_estimators=40, max_depth=3, min_samples_split=5, random_state=seed),
+        "GradientBoostingRegressor": GradientBoostingRegressor(n_estimators=80, learning_rate=0.03, max_depth=1, random_state=seed),
     }
 
 
@@ -313,24 +313,24 @@ def random_search_space(model_name: str) -> List[Dict[str, float | int]]:
                 "min_samples_split": m,
                 "max_features_ratio": f,
             }
-            for n in [30, 50, 80, 120]
-            for d in [2, 3, 4, 5]
-            for m in [2, 3, 4]
-            for f in [0.4, 0.6, 0.8]
+            for n in [30, 40, 60, 80]
+            for d in [2, 3, 4]
+            for m in [3, 4, 5, 6]
+            for f in [0.3, 0.5, 0.7]
         ]
     if model_name == "GradientBoostingRegressor":
         return [
             {"n_estimators": n, "learning_rate": lr, "max_depth": d}
-            for n in [40, 80, 120, 160]
-            for lr in [0.03, 0.05, 0.08, 0.1]
-            for d in [1, 2, 3]
+            for n in [40, 80, 120]
+            for lr in [0.01, 0.02, 0.03, 0.05]
+            for d in [1, 2]
         ]
     if model_name == "Ridge":
-        return [{"alpha": a} for a in [0.01, 0.05, 0.1, 0.2, 0.5, 1.0]]
+        return [{"alpha": a} for a in [0.1, 0.2, 0.5, 1.0, 2.0]]
     if model_name == "Lasso":
-        return [{"alpha": a} for a in [0.001, 0.003, 0.005, 0.01, 0.02, 0.05]]
+        return [{"alpha": a} for a in [0.005, 0.01, 0.02, 0.05, 0.1]]
     if model_name == "ElasticNet":
-        return [{"alpha": a, "l1_ratio": r} for a in [0.005, 0.01, 0.02, 0.05] for r in [0.2, 0.4, 0.6, 0.8]]
+        return [{"alpha": a, "l1_ratio": r} for a in [0.01, 0.02, 0.05, 0.1] for r in [0.5, 0.7, 0.8, 0.9]]
     return []
 
 
@@ -339,24 +339,24 @@ def build_model(model_name: str, seed: int, params: Dict[str, float | int] | Non
     if model_name == "LinearRegression":
         return LinearRegression()
     if model_name == "Ridge":
-        return RidgeRegression(alpha=float(params.get("alpha", 0.2)))
+        return RidgeRegression(alpha=float(params.get("alpha", 0.5)))
     if model_name == "Lasso":
-        return LassoRegression(alpha=float(params.get("alpha", 0.01)))
+        return LassoRegression(alpha=float(params.get("alpha", 0.02)))
     if model_name == "ElasticNet":
-        return ElasticNetRegression(alpha=float(params.get("alpha", 0.02)), l1_ratio=float(params.get("l1_ratio", 0.4)))
+        return ElasticNetRegression(alpha=float(params.get("alpha", 0.05)), l1_ratio=float(params.get("l1_ratio", 0.7)))
     if model_name == "RandomForestRegressor":
         return RandomForestRegressor(
             n_estimators=int(params.get("n_estimators", 60)),
-            max_depth=int(params.get("max_depth", 4)),
-            min_samples_split=int(params.get("min_samples_split", 3)),
+            max_depth=int(params.get("max_depth", 3)),
+            min_samples_split=int(params.get("min_samples_split", 5)),
             max_features_ratio=float(params.get("max_features_ratio", 0.5)),
             random_state=seed,
         )
     if model_name == "GradientBoostingRegressor":
         return GradientBoostingRegressor(
-            n_estimators=int(params.get("n_estimators", 100)),
-            learning_rate=float(params.get("learning_rate", 0.05)),
-            max_depth=int(params.get("max_depth", 2)),
+            n_estimators=int(params.get("n_estimators", 80)),
+            learning_rate=float(params.get("learning_rate", 0.03)),
+            max_depth=int(params.get("max_depth", 1)),
             random_state=seed,
         )
     raise ValueError(f"Unknown model: {model_name}")
