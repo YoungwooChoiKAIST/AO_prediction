@@ -12,6 +12,7 @@ from typing import Dict, List, Tuple
 
 from src.features import feature_summary, fit_preprocessor
 from src.models import build_model, get_model_registry, random_search_space
+from src.viz import generate_run_plots
 
 
 @dataclass
@@ -211,10 +212,19 @@ def run_experiment(
     X_selected = project_features(X, selected)
     pre = fit_preprocessor(X_selected)
     Xp = pre.transform(X_selected)
+
+    trained_models: Dict[Tuple[str, str], object] = {}
     for model_name in registry:
-        params = metrics["tuned"][model_name]["params"] if model_name in metrics["tuned"] else {}
-        model = build_model(model_name, seed=seed, params=params)
+        tuned_params = metrics["tuned"][model_name]["params"] if model_name in metrics["tuned"] else {}
+
+        base_model = build_model(model_name, seed=seed, params={})
+        base_model.fit(Xp, y)
+        trained_models[(model_name, "baseline")] = base_model
+
+        model = build_model(model_name, seed=seed, params=tuned_params)
         model.fit(Xp, y)
+        trained_models[(model_name, "tuned")] = model
+
         with (models_dir / f"{model_name}.pkl").open("wb") as f:
             pickle.dump(
                 {
@@ -243,7 +253,14 @@ def run_experiment(
         writer.writeheader()
         writer.writerows(oof_rows)
 
-    report_md = render_report(metrics)
+    plot_result = generate_run_plots(
+        metrics=metrics,
+        oof_rows=oof_rows,
+        run_path=run_path,
+        selected_feature_names=selected_names,
+        trained_models=trained_models,
+    )
+    report_md = render_report(metrics, generated_plots=plot_result["generated"], plot_notes=plot_result["notes"])
     (run_path / "report.md").write_text(report_md, encoding="utf-8")
 
     print(leaderboard_text(metrics))
@@ -262,7 +279,7 @@ def leaderboard_text(metrics: Dict[str, object]) -> str:
     return "\n".join(lines)
 
 
-def render_report(metrics: Dict[str, object]) -> str:
+def render_report(metrics: Dict[str, object], generated_plots: List[str], plot_notes: List[str]) -> str:
     lines = ["# Regression Experiment Report", "", "## Baseline", "", "| Model | RMSE | MAE | R2 | RMSE std |", "|---|---:|---:|---:|---:|"]
     for model_name, record in sorted(metrics["baseline"].items(), key=lambda kv: kv[1]["aggregate"]["rmse_mean"]):
         agg = record["aggregate"]
@@ -287,5 +304,23 @@ def render_report(metrics: Dict[str, object]) -> str:
             lines.append(f"- {model_name}: high fold variance detected (std/mean={ratio:.2f}); constrained tree depth/regularization used in defaults.")
     if not flagged:
         lines.append("- No major instability flags beyond expected small-sample variance.")
+
+    lines.extend(["", "## Figures", ""])
+    figure_order = [
+        ("leaderboard_metrics.png", "Leaderboard"),
+        ("fold_variance.png", "Fold variance"),
+        ("parity_best_model.png", "Parity"),
+        ("residuals_best_model.png", "Residuals"),
+        ("feature_importance.png", "Feature importance"),
+    ]
+    generated_set = set(generated_plots)
+    for fname, alt in figure_order:
+        if fname in generated_set:
+            lines.append(f"- ![{alt}](plots/{fname})")
+
+    if plot_notes:
+        lines.extend(["", "### Plot generation notes"])
+        for note in plot_notes:
+            lines.append(f"- {note}")
 
     return "\n".join(lines) + "\n"
