@@ -21,6 +21,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--n_splits", type=int, default=5)
     parser.add_argument("--output_dir", default="runs")
     parser.add_argument("--feature_select_k", type=int, default=None)
+    parser.add_argument("--target_transform", choices=["standardize", "scale", "log10"], default="standardize")
+    parser.add_argument("--y_scale_factor", type=float, default=1e24)
+    parser.add_argument("--y_log10_eps", type=float, default=1e-30)
     return parser.parse_args()
 
 
@@ -37,6 +40,9 @@ def main() -> None:
         "n_rows": ds.n_rows,
         "n_features": len(ds.feature_names),
         "feature_select_k": args.feature_select_k,
+        "target_transform": args.target_transform,
+        "y_scale_factor": args.y_scale_factor,
+        "y_log10_eps": args.y_log10_eps,
     }
 
     run_path = run_experiment(
@@ -49,6 +55,9 @@ def main() -> None:
         seed=args.seed,
         n_splits=args.n_splits,
         feature_select_k=args.feature_select_k,
+        target_transform=args.target_transform,
+        y_scale_factor=args.y_scale_factor,
+        y_log10_eps=args.y_log10_eps,
     )
 
     print(f"\nRun complete. Artifacts: {run_path}")
