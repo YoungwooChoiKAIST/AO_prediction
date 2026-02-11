@@ -8,9 +8,19 @@ import random
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List
 
-from src.features import feature_summary, fit_preprocessor
+import numpy as np
+import warnings
+from sklearn.base import clone
+from sklearn.compose import TransformedTargetRegressor
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import KFold
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
+
 from src.models import build_model, get_model_registry, random_search_space
 from src.viz import generate_run_plots
 
@@ -20,39 +30,6 @@ class CVResult:
     metrics_by_fold: List[Dict[str, float]]
     aggregate: Dict[str, float]
     oof_predictions: List[float]
-
-
-def mae(y_true: List[float], y_pred: List[float]) -> float:
-    return sum(abs(a - b) for a, b in zip(y_true, y_pred)) / len(y_true)
-
-
-def rmse(y_true: List[float], y_pred: List[float]) -> float:
-    return math.sqrt(sum((a - b) ** 2 for a, b in zip(y_true, y_pred)) / len(y_true))
-
-
-def r2(y_true: List[float], y_pred: List[float]) -> float:
-    y_bar = sum(y_true) / len(y_true)
-    ss_res = sum((a - b) ** 2 for a, b in zip(y_true, y_pred))
-    ss_tot = sum((a - y_bar) ** 2 for a in y_true)
-    return 1.0 - (ss_res / ss_tot if ss_tot != 0 else 0.0)
-
-
-def kfold_indices(n_samples: int, n_splits: int, seed: int) -> List[Tuple[List[int], List[int]]]:
-    idx = list(range(n_samples))
-    rnd = random.Random(seed)
-    rnd.shuffle(idx)
-    fold_sizes = [n_samples // n_splits] * n_splits
-    for i in range(n_samples % n_splits):
-        fold_sizes[i] += 1
-
-    folds = []
-    start = 0
-    for size in fold_sizes:
-        test_idx = idx[start : start + size]
-        train_idx = [i for i in idx if i not in test_idx]
-        folds.append((train_idx, test_idx))
-        start += size
-    return folds
 
 
 def _std(values: List[float]) -> float:
@@ -84,46 +61,101 @@ def project_features(X: List[List[float]], selected: List[int]) -> List[List[flo
     return [[row[j] for j in selected] for row in X]
 
 
+def make_target_transformer(
+    target_transform: str,
+    y: List[float],
+    y_scale_factor: float,
+    y_log10_eps: float,
+) -> tuple[Any, str, str | None]:
+    if target_transform in {"standardize", "scale"}:
+        pass
+    elif target_transform == "log10":
+        pass
+    else:
+        raise ValueError(f"Unknown target transform: {target_transform}")
+
+    if target_transform == "standardize":
+        return StandardScaler(), "standardize", None
+
+    if target_transform == "scale":
+        transformer = FunctionTransformer(
+            func=lambda v: np.asarray(v) * y_scale_factor,
+            inverse_func=lambda v: np.asarray(v) / y_scale_factor,
+            validate=False,
+        )
+        return transformer, "scale", None
+
+    if min(y) <= 0.0:
+        note = (
+            "Requested target transform 'log10' but non-positive targets were detected. "
+            "Falling back to standardize."
+        )
+        return StandardScaler(), "standardize", note
+
+    transformer = FunctionTransformer(
+        func=lambda v: np.log10(np.asarray(v) + y_log10_eps),
+        inverse_func=lambda v: np.power(10.0, np.asarray(v)) - y_log10_eps,
+        validate=False,
+    )
+    return transformer, "log10", None
+
+
+def _build_wrapped_estimator(
+    model_name: str,
+    seed: int,
+    transformer: Any,
+    params: Dict[str, float | int] | None = None,
+) -> TransformedTargetRegressor:
+    regressor = Pipeline(
+        steps=[
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            ("model", build_model(model_name, seed=seed, params=params)),
+        ]
+    )
+    return TransformedTargetRegressor(regressor=regressor, transformer=clone(transformer))
+
+
 def cross_validate(
     X: List[List[float]],
     y: List[float],
     model_name: str,
     seed: int,
     n_splits: int,
+    transformer: Any,
     params: Dict[str, float | int] | None = None,
     feature_select_k: int | None = None,
 ) -> CVResult:
-    folds = kfold_indices(len(X), n_splits=n_splits, seed=seed)
-    oof = [0.0] * len(y)
-    fold_metrics = []
+    X_np = np.asarray(X, dtype=float)
+    y_np = np.asarray(y, dtype=float)
+    kf = KFold(n_splits=n_splits, shuffle=True, random_state=seed)
 
-    for fold_id, (train_idx, test_idx) in enumerate(folds):
-        X_train = [X[i] for i in train_idx]
-        y_train = [y[i] for i in train_idx]
-        X_test = [X[i] for i in test_idx]
-        y_test = [y[i] for i in test_idx]
+    oof = np.zeros(len(y_np), dtype=float)
+    fold_metrics: List[Dict[str, float]] = []
 
-        selected = select_k_best_indices(X_train, y_train, feature_select_k)
-        X_train = project_features(X_train, selected)
-        X_test = project_features(X_test, selected)
+    for fold_id, (train_idx, test_idx) in enumerate(kf.split(X_np)):
+        X_train = X_np[train_idx]
+        y_train = y_np[train_idx]
+        X_test = X_np[test_idx]
+        y_test = y_np[test_idx]
 
-        pre = fit_preprocessor(X_train)
-        X_train_p = pre.transform(X_train)
-        X_test_p = pre.transform(X_test)
+        selected = select_k_best_indices(X_train.tolist(), y_train.tolist(), feature_select_k)
+        X_train = X_train[:, selected]
+        X_test = X_test[:, selected]
 
-        model = build_model(model_name, seed=seed + fold_id, params=params)
-        model.fit(X_train_p, y_train)
-        pred = model.predict(X_test_p)
-
-        for loc, sample_idx in enumerate(test_idx):
-            oof[sample_idx] = pred[loc]
+        model = _build_wrapped_estimator(model_name, seed=seed + fold_id, transformer=transformer, params=params)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=ConvergenceWarning)
+            model.fit(X_train, y_train)
+        pred = model.predict(X_test)
+        oof[test_idx] = pred
 
         fold_metrics.append(
             {
-                "fold": fold_id,
-                "mae": mae(y_test, pred),
-                "rmse": rmse(y_test, pred),
-                "r2": r2(y_test, pred),
+                "fold": float(fold_id),
+                "mae": float(mean_absolute_error(y_test, pred)),
+                "rmse": float(mean_squared_error(y_test, pred) ** 0.5),
+                "r2": float(r2_score(y_test, pred)),
             }
         )
 
@@ -135,7 +167,31 @@ def cross_validate(
         "rmse_std": _std([f["rmse"] for f in fold_metrics]),
         "r2_std": _std([f["r2"] for f in fold_metrics]),
     }
-    return CVResult(metrics_by_fold=fold_metrics, aggregate=agg, oof_predictions=oof)
+    return CVResult(metrics_by_fold=fold_metrics, aggregate=agg, oof_predictions=oof.tolist())
+
+
+def _load_previous_best_metrics(output_dir: str, current_run_id: str) -> Dict[str, float] | None:
+    run_root = Path(output_dir)
+    if not run_root.exists():
+        return None
+
+    candidates = sorted([p for p in run_root.iterdir() if p.is_dir() and p.name != current_run_id])
+    for run_dir in reversed(candidates):
+        metrics_file = run_dir / "metrics.json"
+        if not metrics_file.exists():
+            continue
+        try:
+            metrics = json.loads(metrics_file.read_text(encoding="utf-8"))
+            all_rows = []
+            for stage in ["baseline", "tuned"]:
+                for model_name, record in metrics.get(stage, {}).items():
+                    all_rows.append((record["aggregate"]["rmse_mean"], model_name, stage))
+            if all_rows:
+                best = min(all_rows, key=lambda x: x[0])
+                return {"best_rmse": best[0], "model": best[1], "stage": best[2], "run_id": run_dir.name}
+        except Exception:
+            continue
+    return None
 
 
 def run_experiment(
@@ -148,17 +204,43 @@ def run_experiment(
     seed: int,
     n_splits: int,
     feature_select_k: int | None = None,
+    target_transform: str = "standardize",
+    y_scale_factor: float = 1e24,
+    y_log10_eps: float = 1e-30,
 ) -> Path:
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_path = Path(output_dir) / run_id
     run_path.mkdir(parents=True, exist_ok=True)
+
+    previous_best = _load_previous_best_metrics(output_dir, current_run_id=run_id)
+
+    transformer, effective_transform, transform_note = make_target_transformer(
+        target_transform=target_transform,
+        y=y,
+        y_scale_factor=y_scale_factor,
+        y_log10_eps=y_log10_eps,
+    )
+
+    config["target_transform_requested"] = target_transform
+    config["target_transform_used"] = effective_transform
+    config["y_scale_factor"] = y_scale_factor
+    config["y_log10_eps"] = y_log10_eps
+    config["target_transform_note"] = transform_note
 
     registry = get_model_registry(seed)
     metrics: Dict[str, object] = {"baseline": {}, "tuned": {}, "top2": []}
     oof_rows = []
 
     for model_name in registry:
-        cv = cross_validate(X, y, model_name=model_name, seed=seed, n_splits=n_splits, feature_select_k=feature_select_k)
+        cv = cross_validate(
+            X,
+            y,
+            model_name=model_name,
+            seed=seed,
+            n_splits=n_splits,
+            transformer=transformer,
+            feature_select_k=feature_select_k,
+        )
         metrics["baseline"][model_name] = {
             "folds": cv.metrics_by_fold,
             "aggregate": cv.aggregate,
@@ -178,13 +260,14 @@ def run_experiment(
 
         best_params = {}
         best_rmse = float("inf")
-        for params in search:
+        for params in ([{}] + search):
             cv = cross_validate(
                 X,
                 y,
                 model_name=model_name,
                 seed=seed,
                 n_splits=n_splits,
+                transformer=transformer,
                 params=params,
                 feature_select_k=feature_select_k,
             )
@@ -198,6 +281,7 @@ def run_experiment(
             model_name=model_name,
             seed=seed,
             n_splits=n_splits,
+            transformer=transformer,
             params=best_params,
             feature_select_k=feature_select_k,
         )
@@ -209,30 +293,33 @@ def run_experiment(
     models_dir.mkdir(exist_ok=True)
     selected = select_k_best_indices(X, y, feature_select_k)
     selected_names = [feature_names[i] for i in selected]
-    X_selected = project_features(X, selected)
-    pre = fit_preprocessor(X_selected)
-    Xp = pre.transform(X_selected)
+    X_selected = np.asarray(project_features(X, selected), dtype=float)
+    y_np = np.asarray(y, dtype=float)
 
-    trained_models: Dict[Tuple[str, str], object] = {}
+    trained_models: Dict[tuple[str, str], object] = {}
     for model_name in registry:
         tuned_params = metrics["tuned"][model_name]["params"] if model_name in metrics["tuned"] else {}
 
-        base_model = build_model(model_name, seed=seed, params={})
-        base_model.fit(Xp, y)
+        base_model = _build_wrapped_estimator(model_name, seed=seed, transformer=transformer, params={})
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=ConvergenceWarning)
+            base_model.fit(X_selected, y_np)
         trained_models[(model_name, "baseline")] = base_model
 
-        model = build_model(model_name, seed=seed, params=tuned_params)
-        model.fit(Xp, y)
+        model = _build_wrapped_estimator(model_name, seed=seed, transformer=transformer, params=tuned_params)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=ConvergenceWarning)
+            model.fit(X_selected, y_np)
         trained_models[(model_name, "tuned")] = model
 
         with (models_dir / f"{model_name}.pkl").open("wb") as f:
             pickle.dump(
                 {
                     "model": model,
-                    "preprocessor": pre,
                     "feature_names": feature_names,
                     "selected_features": selected,
                     "selected_feature_names": selected_names,
+                    "target_transform": effective_transform,
                 },
                 f,
             )
@@ -243,27 +330,32 @@ def run_experiment(
     with (run_path / "metrics.json").open("w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
 
+    feature_summary = {
+        "feature_count": len(selected_names),
+        "features": selected_names,
+        "missing_count": missing_stats,
+        "scaled": True,
+    }
     with (run_path / "feature_summary.json").open("w", encoding="utf-8") as f:
-        summary = feature_summary(selected_names, X_selected, pre)
-        summary["missing_count"] = missing_stats
-        json.dump(summary, f, indent=2)
+        json.dump(feature_summary, f, indent=2)
 
     with (run_path / "oof_predictions.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=["row_id", "model", "stage", "y_true", "y_pred"])
         writer.writeheader()
         writer.writerows(oof_rows)
 
-    plot_result = generate_run_plots(
-        metrics=metrics,
-        oof_rows=oof_rows,
-        run_path=run_path,
-        selected_feature_names=selected_names,
-        trained_models=trained_models,
+    plot_result = generate_run_plots(metrics=metrics, oof_rows=oof_rows, run_path=run_path)
+    report_md = render_report(
+        metrics,
+        generated_plots=plot_result["generated"],
+        plot_notes=plot_result["notes"],
+        config=config,
+        previous_best=previous_best,
     )
-    report_md = render_report(metrics, generated_plots=plot_result["generated"], plot_notes=plot_result["notes"])
     (run_path / "report.md").write_text(report_md, encoding="utf-8")
 
     print(leaderboard_text(metrics))
+    print(f"Latest report: {run_path / 'report.md'}")
     return run_path
 
 
@@ -279,8 +371,21 @@ def leaderboard_text(metrics: Dict[str, object]) -> str:
     return "\n".join(lines)
 
 
-def render_report(metrics: Dict[str, object], generated_plots: List[str], plot_notes: List[str]) -> str:
-    lines = ["# Regression Experiment Report", "", "## Baseline", "", "| Model | RMSE | MAE | R2 | RMSE std |", "|---|---:|---:|---:|---:|"]
+def render_report(
+    metrics: Dict[str, object],
+    generated_plots: List[str],
+    plot_notes: List[str],
+    config: Dict[str, object],
+    previous_best: Dict[str, float] | None,
+) -> str:
+    lines = ["# Regression Experiment Report", "", "## Target Transform", ""]
+    lines.append(f"- Requested: `{config['target_transform_requested']}`")
+    lines.append(f"- Used: `{config['target_transform_used']}`")
+    lines.append("- Why: tiny target scale (~1e-24) can distort regularization strength; target transformation stabilizes optimization.")
+    if config.get("target_transform_note"):
+        lines.append(f"- Note: {config['target_transform_note']}")
+
+    lines.extend(["", "## Baseline", "", "| Model | RMSE | MAE | R2 | RMSE std |", "|---|---:|---:|---:|---:|"])
     for model_name, record in sorted(metrics["baseline"].items(), key=lambda kv: kv[1]["aggregate"]["rmse_mean"]):
         agg = record["aggregate"]
         lines.append(f"| {model_name} | {agg['rmse_mean']:.4e} | {agg['mae_mean']:.4e} | {agg['r2_mean']:.4f} | {agg['rmse_std']:.4e} |")
@@ -293,30 +398,32 @@ def render_report(metrics: Dict[str, object], generated_plots: List[str], plot_n
         params = metrics["tuned"][model_name]["params"]
         lines.append(f"| {model_name} | `{params}` | {before:.4e} | {after:.4e} | {improvement:.4e} |")
 
-    lines.extend(["", "## Stability Notes", ""])
-    flagged = False
-    for model_name, record in metrics["baseline"].items():
-        rmse_std = record["aggregate"]["rmse_std"]
-        rmse_mean = record["aggregate"]["rmse_mean"]
-        ratio = rmse_std / rmse_mean if rmse_mean != 0 else 0.0
-        if ratio > 0.5:
-            flagged = True
-            lines.append(f"- {model_name}: high fold variance detected (std/mean={ratio:.2f}); constrained tree depth/regularization used in defaults.")
-    if not flagged:
-        lines.append("- No major instability flags beyond expected small-sample variance.")
+    lines.extend(["", "## Before/After vs Previous Run", ""])
+    current_rows = []
+    for stage in ["baseline", "tuned"]:
+        for model_name, record in metrics.get(stage, {}).items():
+            current_rows.append((record["aggregate"]["rmse_mean"], model_name, stage))
+    current_best = min(current_rows, key=lambda x: x[0]) if current_rows else None
+
+    if previous_best and current_best:
+        delta = previous_best["best_rmse"] - current_best[0]
+        lines.append(
+            f"- Previous best ({previous_best['run_id']}): {previous_best['model']} ({previous_best['stage']}), RMSE={previous_best['best_rmse']:.4e}"
+        )
+        lines.append(f"- Current best: {current_best[1]} ({current_best[2]}), RMSE={current_best[0]:.4e}")
+        lines.append(f"- Delta (positive is better): {delta:.4e}")
+    else:
+        lines.append("- No previous run with metrics.json found for comparison.")
 
     lines.extend(["", "## Figures", ""])
-    figure_order = [
-        ("leaderboard_metrics.png", "Leaderboard"),
-        ("fold_variance.png", "Fold variance"),
-        ("parity_best_model.png", "Parity"),
-        ("residuals_best_model.png", "Residuals"),
-        ("feature_importance.png", "Feature importance"),
-    ]
-    generated_set = set(generated_plots)
-    for fname, alt in figure_order:
-        if fname in generated_set:
-            lines.append(f"- ![{alt}](plots/{fname})")
+    for fname in [
+        "leaderboard_rmse.png",
+        "fold_variance.png",
+        "parity_best_model.png",
+        "residuals_best_model.png",
+    ]:
+        if fname in set(generated_plots):
+            lines.append(f"- ![{fname}](plots/{fname})")
 
     if plot_notes:
         lines.extend(["", "### Plot generation notes"])
