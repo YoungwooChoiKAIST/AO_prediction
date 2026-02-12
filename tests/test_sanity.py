@@ -20,18 +20,16 @@ def test_no_nan_after_preprocessing():
             assert value == value
 
 
-def test_log10_transform_falls_back_for_non_positive_targets():
-    transformer, used, note = make_target_transformer("log10", [1.0, 0.0, 2.0], y_scale_factor=1e24, y_log10_eps=1e-30)
-    assert used == "standardize"
-    assert note is not None
-    assert transformer.__class__.__name__ == "StandardScaler"
-
-
-def test_scale_transform_round_trip():
-    transformer, used, note = make_target_transformer("scale", [1e-24, 2e-24], y_scale_factor=1e24, y_log10_eps=1e-30)
-    assert used == "scale"
-    assert note is None
-    y = np.array([1e-24, 2e-24]).reshape(-1, 1)
-    yt = transformer.transform(y)
-    yr = transformer.inverse_transform(yt)
+def test_log10_transform_uses_positive_epsilon_for_non_positive_targets():
+    spec = make_target_transformer([1.0, 0.0, 2.0])
+    assert spec.transform_name == "log10(y + eps)"
+    assert spec.epsilon > 0.0
+    y = np.array([1.0, 0.0, 2.0]).reshape(-1, 1)
+    yt = spec.transformer.transform(y)
+    yr = spec.transformer.inverse_transform(yt)
     assert np.allclose(y, yr)
+
+
+def test_log10_transform_zero_epsilon_for_positive_targets():
+    spec = make_target_transformer([1e-24, 2e-24])
+    assert spec.epsilon == 0.0

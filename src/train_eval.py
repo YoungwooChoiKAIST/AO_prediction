@@ -32,6 +32,15 @@ class CVResult:
     oof_predictions: List[float]
 
 
+@dataclass
+class TargetTransformSpec:
+    transformer: Any
+    transform_name: str
+    log_base: str
+    epsilon: float
+    note: str | None
+
+
 def _std(values: List[float]) -> float:
     mean = sum(values) / len(values)
     return math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
@@ -48,6 +57,21 @@ def _corr(x: List[float], y: List[float]) -> float:
     return num / (den_x * den_y)
 
 
+def _safe_log10(value: float, eps: float) -> float:
+    adjusted = value + eps
+    if adjusted <= 0.0:
+        adjusted = 1e-300
+    return float(np.log10(adjusted))
+
+
+def _log10_with_eps(values: Any, eps: float) -> np.ndarray:
+    return np.log10(np.asarray(values, dtype=float) + eps)
+
+
+def _pow10_minus_eps(values: Any, eps: float) -> np.ndarray:
+    return np.power(10.0, np.asarray(values, dtype=float)) - eps
+
+
 def select_k_best_indices(X: List[List[float]], y: List[float], k: int | None) -> List[int]:
     n_features = len(X[0])
     if k is None or k <= 0 or k >= n_features:
@@ -61,43 +85,43 @@ def project_features(X: List[List[float]], selected: List[int]) -> List[List[flo
     return [[row[j] for j in selected] for row in X]
 
 
-def make_target_transformer(
-    target_transform: str,
-    y: List[float],
-    y_scale_factor: float,
-    y_log10_eps: float,
-) -> tuple[Any, str, str | None]:
-    if target_transform in {"standardize", "scale"}:
-        pass
-    elif target_transform == "log10":
-        pass
+def make_target_transformer(y: List[float]) -> TargetTransformSpec:
+    y_np = np.asarray(y, dtype=float)
+    min_y = float(np.min(y_np))
+    positive = y_np[y_np > 0]
+    min_pos = float(np.min(positive)) if positive.size > 0 else None
+
+    if min_y > 0.0:
+        epsilon = 0.0
+        note = None
     else:
-        raise ValueError(f"Unknown target transform: {target_transform}")
-
-    if target_transform == "standardize":
-        return StandardScaler(), "standardize", None
-
-    if target_transform == "scale":
-        transformer = FunctionTransformer(
-            func=lambda v: np.asarray(v) * y_scale_factor,
-            inverse_func=lambda v: np.asarray(v) / y_scale_factor,
-            validate=False,
-        )
-        return transformer, "scale", None
-
-    if min(y) <= 0.0:
-        note = (
-            "Requested target transform 'log10' but non-positive targets were detected. "
-            "Falling back to standardize."
-        )
-        return StandardScaler(), "standardize", note
+        if min_pos is not None:
+            epsilon = max(1e-40, -min_y + 0.1 * min_pos)
+            note = (
+                f"Detected non-positive targets (min={min_y:.3e}); using epsilon={epsilon:.3e} "
+                "computed as -min(y) + 0.1*min_positive."
+            )
+        else:
+            epsilon = max(1e-40, -min_y + 1e-40)
+            note = (
+                "Detected non-positive targets with no positive entries; using epsilon="
+                f"{epsilon:.3e} so log10(y+eps) is defined."
+            )
 
     transformer = FunctionTransformer(
-        func=lambda v: np.log10(np.asarray(v) + y_log10_eps),
-        inverse_func=lambda v: np.power(10.0, np.asarray(v)) - y_log10_eps,
+        func=_log10_with_eps,
+        inverse_func=_pow10_minus_eps,
+        kw_args={"eps": epsilon},
+        inv_kw_args={"eps": epsilon},
         validate=False,
     )
-    return transformer, "log10", None
+    return TargetTransformSpec(
+        transformer=transformer,
+        transform_name="log10(y + eps)",
+        log_base="log10",
+        epsilon=float(epsilon),
+        note=note,
+    )
 
 
 def _build_wrapped_estimator(
@@ -204,28 +228,21 @@ def run_experiment(
     seed: int,
     n_splits: int,
     feature_select_k: int | None = None,
-    target_transform: str = "standardize",
-    y_scale_factor: float = 1e24,
-    y_log10_eps: float = 1e-30,
-) -> Path:
-    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_subdir: str | None = None,
+) -> tuple[Path, Dict[str, object]]:
+    run_id = run_subdir or datetime.now().strftime("%Y%m%d_%H%M%S")
     run_path = Path(output_dir) / run_id
     run_path.mkdir(parents=True, exist_ok=True)
 
     previous_best = _load_previous_best_metrics(output_dir, current_run_id=run_id)
 
-    transformer, effective_transform, transform_note = make_target_transformer(
-        target_transform=target_transform,
-        y=y,
-        y_scale_factor=y_scale_factor,
-        y_log10_eps=y_log10_eps,
-    )
+    target_spec = make_target_transformer(y=y)
+    transformer = target_spec.transformer
 
-    config["target_transform_requested"] = target_transform
-    config["target_transform_used"] = effective_transform
-    config["y_scale_factor"] = y_scale_factor
-    config["y_log10_eps"] = y_log10_eps
-    config["target_transform_note"] = transform_note
+    config["target_transform_used"] = target_spec.transform_name
+    config["target_log_base"] = target_spec.log_base
+    config["target_eps"] = target_spec.epsilon
+    config["target_transform_note"] = target_spec.note
 
     registry = get_model_registry(seed)
     metrics: Dict[str, object] = {"baseline": {}, "tuned": {}, "top2": []}
@@ -247,7 +264,19 @@ def run_experiment(
             "params": {},
         }
         for i in range(len(y)):
-            oof_rows.append({"row_id": i, "y_true": y[i], "y_pred": cv.oof_predictions[i], "stage": "baseline", "model": model_name})
+            y_true = y[i]
+            y_pred = cv.oof_predictions[i]
+            oof_rows.append(
+                {
+                    "row_id": i,
+                    "y_true": y_true,
+                    "y_pred": y_pred,
+                    "y_true_log": _safe_log10(y_true, target_spec.epsilon),
+                    "y_pred_log": _safe_log10(y_pred, target_spec.epsilon),
+                    "stage": "baseline",
+                    "model": model_name,
+                }
+            )
 
     top2 = sorted(metrics["baseline"].items(), key=lambda kv: kv[1]["aggregate"]["rmse_mean"])[:2]
     metrics["top2"] = [name for name, _ in top2]
@@ -287,7 +316,19 @@ def run_experiment(
         )
         metrics["tuned"][model_name] = {"folds": best_cv.metrics_by_fold, "aggregate": best_cv.aggregate, "params": best_params}
         for i in range(len(y)):
-            oof_rows.append({"row_id": i, "y_true": y[i], "y_pred": best_cv.oof_predictions[i], "stage": "tuned", "model": model_name})
+            y_true = y[i]
+            y_pred = best_cv.oof_predictions[i]
+            oof_rows.append(
+                {
+                    "row_id": i,
+                    "y_true": y_true,
+                    "y_pred": y_pred,
+                    "y_true_log": _safe_log10(y_true, target_spec.epsilon),
+                    "y_pred_log": _safe_log10(y_pred, target_spec.epsilon),
+                    "stage": "tuned",
+                    "model": model_name,
+                }
+            )
 
     models_dir = run_path / "models"
     models_dir.mkdir(exist_ok=True)
@@ -319,7 +360,9 @@ def run_experiment(
                     "feature_names": feature_names,
                     "selected_features": selected,
                     "selected_feature_names": selected_names,
-                    "target_transform": effective_transform,
+                    "target_transform": target_spec.transform_name,
+                    "target_log_base": target_spec.log_base,
+                    "target_eps": target_spec.epsilon,
                 },
                 f,
             )
@@ -340,7 +383,10 @@ def run_experiment(
         json.dump(feature_summary, f, indent=2)
 
     with (run_path / "oof_predictions.csv").open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=["row_id", "model", "stage", "y_true", "y_pred"])
+        writer = csv.DictWriter(
+            f,
+            fieldnames=["row_id", "model", "stage", "y_true", "y_pred", "y_true_log", "y_pred_log"],
+        )
         writer.writeheader()
         writer.writerows(oof_rows)
 
@@ -356,7 +402,18 @@ def run_experiment(
 
     print(leaderboard_text(metrics))
     print(f"Latest report: {run_path / 'report.md'}")
-    return run_path
+    rows = []
+    for stage in ["baseline", "tuned"]:
+        for model_name, record in metrics.get(stage, {}).items():
+            rows.append((record["aggregate"]["rmse_mean"], record["aggregate"]["mae_mean"], record["aggregate"]["r2_mean"], model_name, stage))
+    best = min(rows, key=lambda x: x[0])
+    return run_path, {
+        "model": best[3],
+        "stage": best[4],
+        "rmse": best[0],
+        "mae": best[1],
+        "r2": best[2],
+    }
 
 
 def leaderboard_text(metrics: Dict[str, object]) -> str:
@@ -379,11 +436,16 @@ def render_report(
     previous_best: Dict[str, float] | None,
 ) -> str:
     lines = ["# Regression Experiment Report", "", "## Target Transform", ""]
-    lines.append(f"- Requested: `{config['target_transform_requested']}`")
     lines.append(f"- Used: `{config['target_transform_used']}`")
-    lines.append("- Why: tiny target scale (~1e-24) can distort regularization strength; target transformation stabilizes optimization.")
+    lines.append(f"- Log base: `{config['target_log_base']}`")
+    lines.append(f"- Epsilon shift: `{config['target_eps']:.4e}`")
+    lines.append("- Metrics/plots are computed in original e_y units via inverse-transform predictions.")
     if config.get("target_transform_note"):
         lines.append(f"- Note: {config['target_transform_note']}")
+
+    lines.extend(["", "## Dataset", ""])
+    lines.append(f"- Source CSV: `{config['data_path']}`")
+    lines.append(f"- Feature set: {config['feature_set_description']}")
 
     lines.extend(["", "## Baseline", "", "| Model | RMSE | MAE | R2 | RMSE std |", "|---|---:|---:|---:|---:|"])
     for model_name, record in sorted(metrics["baseline"].items(), key=lambda kv: kv[1]["aggregate"]["rmse_mean"]):
