@@ -6,5 +6,8 @@ experiment:
 ridge:
 	PYTHONPATH=. python scripts/run_ridge.py
 
+gb:
+	PYTHONPATH=. python scripts/run_experiment.py --dataset x --model gb
+
 test:
 	PYTHONPATH=. python -m pytest -q
