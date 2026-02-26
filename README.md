@@ -7,3 +7,9 @@ make experiment
 ```
 
 This writes artifacts to `runs/<timestamp>/` with per-dataset folders (`baseline/`, `x/`) and a `comparison.md` summary.
+
+Run RidgeCV-only mode (single run folder with OOF metrics, final model, and coefficient feature-importance artifacts) with:
+
+```bash
+PYTHONPATH=. python scripts/run_ridge.py
+```
