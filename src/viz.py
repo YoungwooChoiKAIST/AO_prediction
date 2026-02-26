@@ -107,6 +107,28 @@ def _save_residual_plot(y_true: List[float], y_pred: List[float], out_path: Path
     plt.close(fig)
 
 
+def save_feature_importance_plot(rows: List[Dict[str, object]], out_path: Path) -> None:
+    plt = _get_pyplot()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    rows_sorted = sorted(rows, key=lambda r: float(r["abs_coefficient"]), reverse=True)
+    labels = [str(r["feature_name"]) for r in rows_sorted]
+    values = [float(r["abs_coefficient"]) for r in rows_sorted]
+
+    fig, ax = plt.subplots(figsize=(9.5, max(4.5, len(labels) * 0.35)))
+    y_pos = list(range(len(labels)))
+    ax.barh(y_pos, values, color="#4c72b0")
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(labels)
+    ax.invert_yaxis()
+    ax.set_xlabel("|Coefficient| (standardized feature scale)")
+    ax.set_title("RidgeCV feature importance (top by |coefficient|)")
+    ax.grid(axis="x", linestyle="--", alpha=0.35)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=170)
+    plt.close(fig)
+
+
 def generate_run_plots(metrics: Dict[str, object], oof_rows: List[Dict[str, object]], run_path: Path) -> Dict[str, object]:
     plots_dir = run_path / "plots"
     plots_dir.mkdir(parents=True, exist_ok=True)

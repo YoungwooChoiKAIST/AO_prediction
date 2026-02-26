@@ -22,7 +22,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 from src.models import build_model, get_model_registry, random_search_space
-from src.viz import generate_run_plots
+from src.viz import generate_run_plots, save_feature_importance_plot
 
 
 @dataclass
@@ -140,6 +140,71 @@ def _build_wrapped_estimator(
     return TransformedTargetRegressor(regressor=regressor, transformer=clone(transformer))
 
 
+def _extract_linear_coefficients(model: Any) -> np.ndarray:
+    estimator = model
+    if hasattr(estimator, "regressor_"):
+        estimator = estimator.regressor_
+
+    if isinstance(estimator, Pipeline):
+        estimator = estimator.named_steps.get("model", estimator.steps[-1][1])
+
+    if not hasattr(estimator, "coef_"):
+        raise ValueError("Model does not expose coefficients via coef_.")
+    coef = np.asarray(estimator.coef_, dtype=float)
+    if coef.ndim > 1:
+        coef = coef.ravel()
+    return coef
+
+
+def _save_ridge_feature_importance(
+    run_path: Path,
+    model: Any,
+    feature_names: List[str],
+    selected_indices: List[int],
+    feature_select_k: int | None,
+) -> tuple[Path, str | None]:
+    coef = _extract_linear_coefficients(model)
+    if coef.size != len(feature_names):
+        raise ValueError(
+            f"Coefficient length mismatch: got {coef.size} coefficients for {len(feature_names)} features."
+        )
+
+    selected_set = set(selected_indices)
+    rows: List[Dict[str, object]] = []
+    for idx, (name, coeff) in enumerate(zip(feature_names, coef)):
+        rows.append(
+            {
+                "feature_name": name,
+                "coefficient": float(coeff),
+                "abs_coefficient": float(abs(coeff)),
+                "selected": idx in selected_set,
+            }
+        )
+    rows.sort(key=lambda r: float(r["abs_coefficient"]), reverse=True)
+    for rank, row in enumerate(rows, start=1):
+        row["rank"] = rank
+
+    csv_path = run_path / "feature_importance_coefficients.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=["feature_name", "coefficient", "abs_coefficient", "rank", "selected"],
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+    top20 = rows[:20]
+    plot_name = "feature_importance_top20.png"
+    save_feature_importance_plot(top20, run_path / "plots" / plot_name)
+    selection_note = None
+    if feature_select_k is not None and feature_select_k > 0:
+        selection_note = (
+            f"Univariate feature selection was enabled with k={feature_select_k}; coefficients are available "
+            "for selected training features in the final Ridge model."
+        )
+    return csv_path, selection_note
+
+
 def cross_validate(
     X: List[List[float]],
     y: List[float],
@@ -229,6 +294,7 @@ def run_experiment(
     n_splits: int,
     feature_select_k: int | None = None,
     run_subdir: str | None = None,
+    model_names: List[str] | None = None,
 ) -> tuple[Path, Dict[str, object]]:
     run_id = run_subdir or datetime.now().strftime("%Y%m%d_%H%M%S")
     run_path = Path(output_dir) / run_id
@@ -244,7 +310,9 @@ def run_experiment(
     config["target_eps"] = target_spec.epsilon
     config["target_transform_note"] = target_spec.note
 
-    registry = get_model_registry(seed)
+    full_registry = get_model_registry(seed)
+    registry_names = model_names or list(full_registry.keys())
+    registry = {name: full_registry[name] for name in registry_names}
     metrics: Dict[str, object] = {"baseline": {}, "tuned": {}, "top2": []}
     oof_rows = []
 
@@ -282,6 +350,8 @@ def run_experiment(
     metrics["top2"] = [name for name, _ in top2]
 
     for model_name in metrics["top2"]:
+        if model_name not in {"RandomForestRegressor", "GradientBoostingRegressor"}:
+            continue
         search = random_search_space(model_name)
         rnd = random.Random(seed)
         rnd.shuffle(search)
@@ -367,6 +437,40 @@ def run_experiment(
                 f,
             )
 
+    if "RidgeCV" in registry:
+        final_ridge = _build_wrapped_estimator("RidgeCV", seed=seed, transformer=transformer, params={})
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=ConvergenceWarning)
+            final_ridge.fit(X_selected, y_np)
+
+        with (run_path / "model_ridgecv.pkl").open("wb") as f:
+            pickle.dump(
+                {
+                    "model": final_ridge,
+                    "feature_names": feature_names,
+                    "selected_features": selected,
+                    "selected_feature_names": selected_names,
+                    "feature_select_k": feature_select_k,
+                    "target_transform": target_spec.transform_name,
+                    "target_log_base": target_spec.log_base,
+                    "target_eps": target_spec.epsilon,
+                },
+                f,
+            )
+
+        _, selection_note = _save_ridge_feature_importance(
+            run_path=run_path,
+            model=final_ridge,
+            feature_names=selected_names,
+            selected_indices=list(range(len(selected_names))),
+            feature_select_k=feature_select_k,
+        )
+        config["ridge_feature_importance"] = {
+            "method": "abs(standardized coefficient)",
+            "source_model": "final RidgeCV fit on full dataset",
+            "selection_note": selection_note,
+        }
+
     with (run_path / "config.json").open("w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
 
@@ -391,6 +495,8 @@ def run_experiment(
         writer.writerows(oof_rows)
 
     plot_result = generate_run_plots(metrics=metrics, oof_rows=oof_rows, run_path=run_path)
+    if (run_path / "plots" / "feature_importance_top20.png").exists():
+        plot_result["generated"].append("feature_importance_top20.png")
     report_md = render_report(
         metrics,
         generated_plots=plot_result["generated"],
@@ -453,12 +559,18 @@ def render_report(
         lines.append(f"| {model_name} | {agg['rmse_mean']:.4e} | {agg['mae_mean']:.4e} | {agg['r2_mean']:.4f} | {agg['rmse_std']:.4e} |")
 
     lines.extend(["", "## Tuning (Top-2 by baseline RMSE)", "", "| Model | Params | RMSE (before) | RMSE (after) | Improvement |", "|---|---|---:|---:|---:|"])
+    tuned_rows = 0
     for model_name in metrics["top2"]:
+        if model_name not in metrics["tuned"]:
+            continue
         before = metrics["baseline"][model_name]["aggregate"]["rmse_mean"]
         after = metrics["tuned"][model_name]["aggregate"]["rmse_mean"]
         improvement = before - after
         params = metrics["tuned"][model_name]["params"]
         lines.append(f"| {model_name} | `{params}` | {before:.4e} | {after:.4e} | {improvement:.4e} |")
+        tuned_rows += 1
+    if tuned_rows == 0:
+        lines.append("| _No tuning candidates in this run mode_ | `{}` | - | - | - |")
 
     lines.extend(["", "## Before/After vs Previous Run", ""])
     current_rows = []
@@ -483,9 +595,23 @@ def render_report(
         "fold_variance.png",
         "parity_best_model.png",
         "residuals_best_model.png",
+        "feature_importance_top20.png",
     ]:
         if fname in set(generated_plots):
             lines.append(f"- ![{fname}](plots/{fname})")
+
+    ridge_info = config.get("ridge_feature_importance")
+    if ridge_info:
+        lines.extend(["", "## RidgeCV Feature Importance", ""])
+        lines.append(
+            "Feature importance is derived from the final RidgeCV model fitted on all rows using "
+            "log10(y + eps) target transformation. Coefficients are from standardized features "
+            "(after median imputation and StandardScaler), and ranked by absolute coefficient magnitude."
+        )
+        if ridge_info.get("selection_note"):
+            lines.append(f"- {ridge_info['selection_note']}")
+        if "feature_importance_top20.png" in set(generated_plots):
+            lines.append("- ![feature_importance_top20](plots/feature_importance_top20.png)")
 
     if plot_notes:
         lines.extend(["", "### Plot generation notes"])
