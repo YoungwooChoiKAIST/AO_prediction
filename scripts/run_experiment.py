@@ -35,6 +35,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output_dir", default="runs")
     parser.add_argument("--feature_select_k", type=int, default=None)
     parser.add_argument("--dataset", choices=["baseline", "x", "both"], default="both")
+    parser.add_argument("--model", choices=["all", "ridge_only"], default="all")
     parser.add_argument("--data_path", default=None, help="Optional override for single-dataset mode.")
     return parser.parse_args()
 
@@ -103,7 +104,10 @@ def main() -> None:
             "n_features": len(ds.feature_names),
             "feature_select_k": args.feature_select_k,
             "feature_set_description": ds_meta["feature_set_description"],
+            "model_mode": args.model,
         }
+
+        model_names = ["RidgeCV"] if args.model == "ridge_only" else None
 
         run_path, best = run_experiment(
             X=ds.X,
@@ -116,6 +120,7 @@ def main() -> None:
             n_splits=args.n_splits,
             feature_select_k=args.feature_select_k,
             run_subdir=dataset_name,
+            model_names=model_names,
         )
 
         metrics = json.loads((run_path / "metrics.json").read_text(encoding="utf-8"))
