@@ -13,3 +13,9 @@ Run RidgeCV-only mode (single run folder with OOF metrics, final model, and coef
 ```bash
 PYTHONPATH=. python scripts/run_ridge.py
 ```
+
+Run GradientBoosting-only grid-search mode (logs full GB config leaderboard, saves best model, OOF diagnostics, and both tree/permutation feature importance) with:
+
+```bash
+PYTHONPATH=. python scripts/run_experiment.py --model gb
+```

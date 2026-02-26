@@ -66,6 +66,7 @@ def build_model(model_name: str, seed: int, params: Dict[str, float | int] | Non
             n_estimators=int(params.get("n_estimators", 120)),
             learning_rate=float(params.get("learning_rate", 0.05)),
             max_depth=int(params.get("max_depth", 2)),
+            min_samples_leaf=int(params.get("min_samples_leaf", 1)),
             subsample=float(params.get("subsample", 1.0)),
             random_state=seed,
         )

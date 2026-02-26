@@ -5,6 +5,7 @@ import json
 import math
 import pickle
 import random
+from itertools import product
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -17,12 +18,22 @@ from sklearn.compose import TransformedTargetRegressor
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.inspection import permutation_importance
 from sklearn.model_selection import KFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 from src.models import build_model, get_model_registry, random_search_space
 from src.viz import generate_run_plots, save_feature_importance_plot
+
+
+def _get_pyplot():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    return plt
 
 
 @dataclass
@@ -257,6 +268,393 @@ def cross_validate(
         "r2_std": _std([f["r2"] for f in fold_metrics]),
     }
     return CVResult(metrics_by_fold=fold_metrics, aggregate=agg, oof_predictions=oof.tolist())
+
+
+def gb_grid_candidates() -> List[Dict[str, float | int]]:
+    coarse = [
+        {
+            "n_estimators": n,
+            "learning_rate": lr,
+            "max_depth": d,
+            "min_samples_leaf": 1,
+            "subsample": s,
+        }
+        for n, lr, d, s in product([50, 100, 200], [0.01, 0.05, 0.1], [2, 3], [0.8, 1.0])
+    ]
+    diversity = [
+        {"n_estimators": 100, "learning_rate": 0.05, "max_depth": 4, "min_samples_leaf": 1, "subsample": 1.0},
+        {"n_estimators": 100, "learning_rate": 0.05, "max_depth": 4, "min_samples_leaf": 2, "subsample": 1.0},
+        {"n_estimators": 100, "learning_rate": 0.05, "max_depth": 3, "min_samples_leaf": 2, "subsample": 0.8},
+        {"n_estimators": 200, "learning_rate": 0.05, "max_depth": 2, "min_samples_leaf": 4, "subsample": 1.0},
+    ]
+    defaults = {"n_estimators": 120, "learning_rate": 0.05, "max_depth": 2, "min_samples_leaf": 1, "subsample": 1.0}
+    candidates = [defaults] + coarse + diversity
+
+    seen = set()
+    unique: List[Dict[str, float | int]] = []
+    for params in candidates:
+        key = tuple(sorted(params.items()))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(params)
+    return unique
+
+
+def _rmse_scorer_original_units(model: Any, X: np.ndarray, y: np.ndarray) -> float:
+    pred = model.predict(X)
+    rmse = mean_squared_error(y, pred) ** 0.5
+    return -float(rmse)
+
+
+def _save_oof_parity_residual_plots(y_true: List[float], y_pred: List[float], out_dir: Path, metrics: Dict[str, float]) -> None:
+    plt = _get_pyplot()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    min_v = min(min(y_true), min(y_pred))
+    max_v = max(max(y_true), max(y_pred))
+    metrics_text = f"MAE={metrics['mean_mae']:.3e}\nRMSE={metrics['mean_rmse']:.3e}\nR²={metrics['mean_r2']:.3f}"
+
+    fig, ax = plt.subplots(figsize=(5.8, 5.4))
+    ax.scatter(y_true, y_pred, alpha=0.75, edgecolor="none", color="#1f77b4")
+    ax.plot([min_v, max_v], [min_v, max_v], linestyle="--", color="black", linewidth=1)
+    ax.set_xlabel("y_true (OOF)")
+    ax.set_ylabel("y_pred (OOF)")
+    ax.set_title("Parity plot: GradientBoostingRegressor (best config)")
+    ax.text(0.03, 0.97, metrics_text, transform=ax.transAxes, va="top", ha="left", bbox={"facecolor": "white", "alpha": 0.8})
+    ax.grid(True, linestyle="--", alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(out_dir / "parity_best_model.png", dpi=170)
+    plt.close(fig)
+
+    residual = [a - b for a, b in zip(y_true, y_pred)]
+    fig, ax = plt.subplots(figsize=(5.8, 4.8))
+    ax.scatter(y_pred, residual, alpha=0.75, edgecolor="none", color="#d62728")
+    ax.axhline(0.0, linestyle="--", color="black", linewidth=1)
+    ax.set_xlabel("y_pred (OOF)")
+    ax.set_ylabel("Residual (y_true - y_pred)")
+    ax.set_title("Residuals: GradientBoostingRegressor (best config)")
+    ax.grid(True, linestyle="--", alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(out_dir / "residuals_best_model.png", dpi=170)
+    plt.close(fig)
+
+
+def _save_gb_leaderboard_plot(search_rows: List[Dict[str, object]], out_path: Path) -> None:
+    plt = _get_pyplot()
+    top = sorted(search_rows, key=lambda r: float(r["mean_rmse"]))[:10]
+    labels = [f"#{i+1}" for i in range(len(top))]
+    means = [float(r["mean_rmse"]) for r in top]
+    stds = [float(r["std_rmse"]) for r in top]
+    fig, ax = plt.subplots(figsize=(9.5, 4.8))
+    ax.bar(labels, means, yerr=stds, capsize=4, color="#1f77b4")
+    ax.set_ylabel("Mean CV RMSE")
+    ax.set_title("Top-10 GradientBoostingRegressor configs by RMSE")
+    ax.grid(axis="y", linestyle="--", alpha=0.35)
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=170)
+    plt.close(fig)
+
+
+def _save_fold_variance_best_plot(fold_rmse: List[float], out_path: Path) -> None:
+    plt = _get_pyplot()
+    fig, ax = plt.subplots(figsize=(5.6, 4.5))
+    ax.boxplot(fold_rmse, vert=True, labels=["best_gb"], widths=0.4)
+    ax.scatter([1] * len(fold_rmse), fold_rmse, color="#d62728", alpha=0.7)
+    ax.set_ylabel("Fold RMSE")
+    ax.set_title("Fold RMSE distribution for best GB config")
+    ax.grid(axis="y", linestyle="--", alpha=0.35)
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=170)
+    plt.close(fig)
+
+
+def _save_permutation_plot(rows: List[Dict[str, object]], out_path: Path) -> None:
+    plt = _get_pyplot()
+    top = rows[:20]
+    labels = [str(r["feature_name"]) for r in top]
+    vals = [float(r["mean_importance"]) for r in top]
+    errs = [float(r["std_importance"]) for r in top]
+    fig, ax = plt.subplots(figsize=(9.5, max(4.5, len(top) * 0.35)))
+    y_pos = list(range(len(top)))
+    ax.barh(y_pos, vals, xerr=errs, color="#55a868", ecolor="#2f4f2f", capsize=3)
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(labels)
+    ax.invert_yaxis()
+    ax.set_xlabel("Permutation importance (increase in RMSE)")
+    ax.set_title("Permutation importance (OOF fold-test aggregated)")
+    ax.grid(axis="x", linestyle="--", alpha=0.35)
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=170)
+    plt.close(fig)
+
+
+def _save_tree_importance_plot(rows: List[Dict[str, object]], out_path: Path) -> None:
+    plt = _get_pyplot()
+    top = rows[:20]
+    labels = [str(r["feature_name"]) for r in top]
+    vals = [float(r["importance"]) for r in top]
+    fig, ax = plt.subplots(figsize=(9.5, max(4.5, len(top) * 0.35)))
+    y_pos = list(range(len(top)))
+    ax.barh(y_pos, vals, color="#4c72b0")
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(labels)
+    ax.invert_yaxis()
+    ax.set_xlabel("Feature importance")
+    ax.set_title("GradientBoostingRegressor tree importance (top 20)")
+    ax.grid(axis="x", linestyle="--", alpha=0.35)
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=170)
+    plt.close(fig)
+
+
+def run_gradient_boosting_experiment(
+    X: List[List[float]],
+    y: List[float],
+    feature_names: List[str],
+    missing_stats: Dict[str, int],
+    output_dir: str,
+    config: Dict[str, object],
+    seed: int,
+    n_splits: int,
+    feature_select_k: int | None = None,
+    run_subdir: str | None = None,
+    tune: bool = True,
+) -> tuple[Path, Dict[str, object]]:
+    run_id = run_subdir or datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_path = Path(output_dir) / run_id
+    run_path.mkdir(parents=True, exist_ok=True)
+    plots_dir = run_path / "plots"
+    plots_dir.mkdir(parents=True, exist_ok=True)
+
+    selected = select_k_best_indices(X, y, feature_select_k)
+    selected_names = [feature_names[i] for i in selected]
+    X_selected = np.asarray(project_features(X, selected), dtype=float)
+    y_np = np.asarray(y, dtype=float)
+
+    target_spec = make_target_transformer(y=y)
+    config["target_transform_used"] = target_spec.transform_name
+    config["target_log_base"] = target_spec.log_base
+    config["target_eps"] = target_spec.epsilon
+    config["target_transform_note"] = target_spec.note
+    config["model_mode"] = "gb"
+    config["tune"] = tune
+
+    candidates = gb_grid_candidates() if tune else [gb_grid_candidates()[0]]
+    search_rows: List[Dict[str, object]] = []
+    best_cv: CVResult | None = None
+    best_params: Dict[str, float | int] = {}
+    best_rmse = float("inf")
+
+    for params in candidates:
+        cv = cross_validate(
+            X,
+            y,
+            model_name="GradientBoostingRegressor",
+            seed=seed,
+            n_splits=n_splits,
+            transformer=target_spec.transformer,
+            params=params,
+            feature_select_k=feature_select_k,
+        )
+        row: Dict[str, object] = {
+            "n_estimators": params["n_estimators"],
+            "learning_rate": params["learning_rate"],
+            "max_depth": params["max_depth"],
+            "min_samples_leaf": params["min_samples_leaf"],
+            "subsample": params["subsample"],
+            "mean_rmse": cv.aggregate["rmse_mean"],
+            "std_rmse": cv.aggregate["rmse_std"],
+            "mean_mae": cv.aggregate["mae_mean"],
+            "std_mae": cv.aggregate["mae_std"],
+            "mean_r2": cv.aggregate["r2_mean"],
+            "std_r2": cv.aggregate["r2_std"],
+        }
+        for fold_idx, fold in enumerate(cv.metrics_by_fold):
+            row[f"fold{fold_idx}_rmse"] = fold["rmse"]
+        search_rows.append(row)
+        if cv.aggregate["rmse_mean"] < best_rmse:
+            best_rmse = cv.aggregate["rmse_mean"]
+            best_params = dict(params)
+            best_cv = cv
+
+    assert best_cv is not None
+
+    with (run_path / "config.json").open("w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+
+    search_fields = [
+        "n_estimators", "learning_rate", "max_depth", "min_samples_leaf", "subsample",
+        "mean_rmse", "std_rmse", "mean_mae", "std_mae", "mean_r2", "std_r2",
+    ] + [f"fold{i}_rmse" for i in range(n_splits)]
+    with (run_path / "gb_search_results.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=search_fields)
+        writer.writeheader()
+        for row in sorted(search_rows, key=lambda r: float(r["mean_rmse"])):
+            writer.writerow(row)
+
+    best_payload = {
+        "best_params": best_params,
+        "metrics": {
+            "mean_rmse": best_cv.aggregate["rmse_mean"],
+            "std_rmse": best_cv.aggregate["rmse_std"],
+            "mean_mae": best_cv.aggregate["mae_mean"],
+            "std_mae": best_cv.aggregate["mae_std"],
+            "mean_r2": best_cv.aggregate["r2_mean"],
+            "std_r2": best_cv.aggregate["r2_std"],
+        },
+    }
+    with (run_path / "best_params.json").open("w", encoding="utf-8") as f:
+        json.dump(best_payload, f, indent=2)
+
+    oof_rows = []
+    for i in range(len(y_np)):
+        y_true = float(y_np[i])
+        y_pred = float(best_cv.oof_predictions[i])
+        oof_rows.append(
+            {
+                "row_id": i,
+                "y_true": y_true,
+                "y_pred": y_pred,
+                "y_true_log": _safe_log10(y_true, target_spec.epsilon),
+                "y_pred_log": _safe_log10(y_pred, target_spec.epsilon),
+            }
+        )
+    with (run_path / "oof_predictions.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["row_id", "y_true", "y_pred", "y_true_log", "y_pred_log"])
+        writer.writeheader()
+        writer.writerows(oof_rows)
+
+    final_model = _build_wrapped_estimator(
+        "GradientBoostingRegressor", seed=seed, transformer=target_spec.transformer, params=best_params
+    )
+    final_model.fit(X_selected, y_np)
+    with (run_path / "model_gradient_boosting.pkl").open("wb") as f:
+        pickle.dump(
+            {
+                "model": final_model,
+                "feature_names": feature_names,
+                "selected_features": selected,
+                "selected_feature_names": selected_names,
+                "target_transform": target_spec.transform_name,
+                "target_log_base": target_spec.log_base,
+                "target_eps": target_spec.epsilon,
+                "best_params": best_params,
+            },
+            f,
+        )
+
+    regressor = final_model.regressor_.named_steps["model"]
+    tree_rows = []
+    for name, imp in sorted(zip(selected_names, regressor.feature_importances_), key=lambda kv: kv[1], reverse=True):
+        tree_rows.append({"feature_name": name, "importance": float(imp)})
+    for rank, row in enumerate(tree_rows, start=1):
+        row["rank"] = rank
+    with (run_path / "feature_importance_tree.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["feature_name", "importance", "rank"])
+        writer.writeheader()
+        writer.writerows(tree_rows)
+
+    _save_tree_importance_plot(tree_rows, plots_dir / "feature_importance_tree_top20.png")
+
+    kf = KFold(n_splits=n_splits, shuffle=True, random_state=seed)
+    fold_importances = []
+    for fold_id, (train_idx, test_idx) in enumerate(kf.split(X_selected)):
+        fold_model = _build_wrapped_estimator(
+            "GradientBoostingRegressor", seed=seed + fold_id, transformer=target_spec.transformer, params=best_params
+        )
+        fold_model.fit(X_selected[train_idx], y_np[train_idx])
+        p = permutation_importance(
+            fold_model,
+            X_selected[test_idx],
+            y_np[test_idx],
+            n_repeats=20,
+            random_state=seed + fold_id,
+            scoring=_rmse_scorer_original_units,
+        )
+        fold_importances.append(-p.importances_mean)
+
+    perm_array = np.asarray(fold_importances)
+    perm_rows = []
+    for idx, feature in enumerate(selected_names):
+        perm_rows.append(
+            {
+                "feature_name": feature,
+                "mean_importance": float(np.mean(perm_array[:, idx])),
+                "std_importance": float(np.std(perm_array[:, idx])),
+            }
+        )
+    perm_rows.sort(key=lambda r: float(r["mean_importance"]), reverse=True)
+    for rank, row in enumerate(perm_rows, start=1):
+        row["rank"] = rank
+    with (run_path / "permutation_importance.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["feature_name", "mean_importance", "std_importance", "rank"])
+        writer.writeheader()
+        writer.writerows(perm_rows)
+    _save_permutation_plot(perm_rows, plots_dir / "permutation_importance_top20.png")
+
+    _save_gb_leaderboard_plot(search_rows, plots_dir / "leaderboard_gb_configs_rmse.png")
+    _save_fold_variance_best_plot([f["rmse"] for f in best_cv.metrics_by_fold], plots_dir / "fold_variance_best.png")
+    _save_oof_parity_residual_plots(y.tolist() if isinstance(y, np.ndarray) else list(y), best_cv.oof_predictions, plots_dir, best_payload["metrics"])
+
+    feature_summary = {
+        "feature_count": len(selected_names),
+        "features": selected_names,
+        "missing_count": missing_stats,
+        "scaled": True,
+    }
+    with (run_path / "feature_summary.json").open("w", encoding="utf-8") as f:
+        json.dump(feature_summary, f, indent=2)
+
+    best_params_lines = [f"- `{k}`: `{v}`" for k, v in best_params.items()]
+    report = [
+        "# GradientBoosting-only Experiment Report",
+        "",
+        "## Run Summary",
+        "",
+        "- Mode: GradientBoostingRegressor-only + grid-search tuning.",
+        f"- Source CSV: `{config['data_path']}`",
+        f"- Target transform: `{target_spec.transform_name}` (eps={target_spec.epsilon:.4e}).",
+        "- Metrics/plots are computed in original y units after inverse-transform.",
+        "",
+        "## Best Params",
+        "",
+        *best_params_lines,
+        "",
+        "## Best Config Metrics (mean ± std across folds)",
+        "",
+        f"- RMSE: {best_payload['metrics']['mean_rmse']:.4e} ± {best_payload['metrics']['std_rmse']:.4e}",
+        f"- MAE: {best_payload['metrics']['mean_mae']:.4e} ± {best_payload['metrics']['std_mae']:.4e}",
+        f"- R2: {best_payload['metrics']['mean_r2']:.4f} ± {best_payload['metrics']['std_r2']:.4f}",
+        "",
+        "## Search Results",
+        "",
+        "- Full table: [gb_search_results.csv](gb_search_results.csv)",
+        "",
+        "## Figures",
+        "",
+        "- ![leaderboard_gb_configs_rmse](plots/leaderboard_gb_configs_rmse.png)",
+        "- ![fold_variance_best](plots/fold_variance_best.png)",
+        "- ![parity_best_model](plots/parity_best_model.png)",
+        "- ![residuals_best_model](plots/residuals_best_model.png)",
+        "- ![feature_importance_tree_top20](plots/feature_importance_tree_top20.png)",
+        "- ![permutation_importance_top20](plots/permutation_importance_top20.png)",
+        "",
+    ]
+    (run_path / "report.md").write_text("\n".join(report), encoding="utf-8")
+
+    return run_path, {
+        "model": "GradientBoostingRegressor",
+        "stage": "tuned" if tune else "baseline",
+        "rmse": best_payload["metrics"]["mean_rmse"],
+        "mae": best_payload["metrics"]["mean_mae"],
+        "r2": best_payload["metrics"]["mean_r2"],
+        "best_params": best_params,
+    }
 
 
 def _load_previous_best_metrics(output_dir: str, current_run_id: str) -> Dict[str, float] | None:
