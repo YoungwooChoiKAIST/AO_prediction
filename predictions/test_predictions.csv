@@ -1,0 +1,5 @@
+Abbrev,Name,Formula,MISSE-2 erosion yield (cm^3/atom),Density [g/cm3],Mass fraction of polymer that is ash,Atomic mass units [g/mole],Volume per repeat unit [cm3],Minimum volume of atoms in repeat unit [cm3],Molecular Parameter,Tensile Modulus [GPa],Dielectric Constant,Thermal Conductivity [W/m-K],Refractive Index,Volume Resistivity [ohm-cm],Oxygen Index [%],"Glass Transition Temp, Tg [°C]",Outgassing - Total Mass Loss [%],"CTE, linear [µm/m-°C]"
+PPS,polyphenylene sulfide,,4.5533356598e-43,108.158,0,108.158,1.33E-22,1.64E-23,3.316,4.2,3,0.305,1.67,1.00E+14,34.5,90,0.1,60
+PEKK,polyetherketoneketone,,4.4928227124e-74,288.302,0,288.302,3.65E-22,4.00E-23,4.211,4.5,3.3,0.25,1.6,1.00E+16,0,162,0.41,25
+Parylene C,poly(chloro-p-xylylene),,8.7326735487e-48,138.594,0,138.594,1.79E-22,2.00E-23,5.405,3.2,3,0.082,1.64,8.80E+16,0,90,0.15,35
+Parylene N,poly(p-xylylene),,5.6334060410e-42,104.152,0,104.152,1.56E-22,1.57E-23,4.67,2.4,2.65,0.12,1.67,1.20E+17,0,65,0.3,69
