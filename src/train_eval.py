@@ -443,6 +443,13 @@ def run_experiment(
             warnings.filterwarnings("ignore", category=ConvergenceWarning)
             final_ridge.fit(X_selected, y_np)
 
+        ridge_alpha = None
+        ridge_regressor = getattr(final_ridge, "regressor_", None)
+        if isinstance(ridge_regressor, Pipeline):
+            ridge_model = ridge_regressor.named_steps.get("model")
+            if ridge_model is not None and hasattr(ridge_model, "alpha_"):
+                ridge_alpha = float(ridge_model.alpha_)
+
         with (run_path / "model_ridgecv.pkl").open("wb") as f:
             pickle.dump(
                 {
@@ -469,6 +476,7 @@ def run_experiment(
             "method": "abs(standardized coefficient)",
             "source_model": "final RidgeCV fit on full dataset",
             "selection_note": selection_note,
+            "best_alpha": ridge_alpha,
         }
 
     with (run_path / "config.json").open("w", encoding="utf-8") as f:
@@ -610,6 +618,8 @@ def render_report(
         )
         if ridge_info.get("selection_note"):
             lines.append(f"- {ridge_info['selection_note']}")
+        if ridge_info.get("best_alpha") is not None:
+            lines.append(f"- Best alpha (RidgeCV): `{ridge_info['best_alpha']:.6g}`")
         if "feature_importance_top20.png" in set(generated_plots):
             lines.append("- ![feature_importance_top20](plots/feature_importance_top20.png)")
 
