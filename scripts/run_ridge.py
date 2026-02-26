@@ -14,7 +14,7 @@ from src.data import load_dataset
 from src.train_eval import run_experiment
 
 TARGET_COL_DEFAULT = "MISSE-2 erosion yield (cm^3/atom)"
-DATA_PATH_DEFAULT = "properties_database_STAR_MISSE2_Filtered.csv"
+DATA_PATH_DEFAULT = "properties_database_STAR_MISSE2_Filtered_x.csv"
 
 
 def parse_args() -> argparse.Namespace:
