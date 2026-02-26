@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data import load_dataset
-from src.train_eval import run_experiment
+from src.train_eval import run_experiment, run_gradient_boosting_experiment
 
 TARGET_COL_DEFAULT = "MISSE-2 erosion yield (cm^3/atom)"
 
@@ -35,7 +35,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output_dir", default="runs")
     parser.add_argument("--feature_select_k", type=int, default=None)
     parser.add_argument("--dataset", choices=["baseline", "x", "both"], default="both")
-    parser.add_argument("--model", choices=["all", "ridge_only"], default="all")
+    parser.add_argument("--model", choices=["all", "ridge_only", "gb"], default="all")
+    parser.add_argument("--tune", dest="tune", action="store_true", default=True)
+    parser.add_argument("--no-tune", dest="tune", action="store_false")
     parser.add_argument("--data_path", default=None, help="Optional override for single-dataset mode.")
     return parser.parse_args()
 
@@ -107,24 +109,43 @@ def main() -> None:
             "model_mode": args.model,
         }
 
-        model_names = ["RidgeCV"] if args.model == "ridge_only" else None
+        if args.model == "gb":
+            run_path, best = run_gradient_boosting_experiment(
+                X=ds.X,
+                y=ds.y,
+                feature_names=ds.feature_names,
+                missing_stats=ds.missing_by_feature,
+                output_dir=str(run_group_path),
+                config=config,
+                seed=args.seed,
+                n_splits=args.n_splits,
+                feature_select_k=args.feature_select_k,
+                run_subdir=dataset_name,
+                tune=args.tune,
+            )
+        else:
+            model_names = ["RidgeCV"] if args.model == "ridge_only" else None
+            run_path, best = run_experiment(
+                X=ds.X,
+                y=ds.y,
+                feature_names=ds.feature_names,
+                missing_stats=ds.missing_by_feature,
+                output_dir=str(run_group_path),
+                config=config,
+                seed=args.seed,
+                n_splits=args.n_splits,
+                feature_select_k=args.feature_select_k,
+                run_subdir=dataset_name,
+                model_names=model_names,
+            )
 
-        run_path, best = run_experiment(
-            X=ds.X,
-            y=ds.y,
-            feature_names=ds.feature_names,
-            missing_stats=ds.missing_by_feature,
-            output_dir=str(run_group_path),
-            config=config,
-            seed=args.seed,
-            n_splits=args.n_splits,
-            feature_select_k=args.feature_select_k,
-            run_subdir=dataset_name,
-            model_names=model_names,
-        )
-
-        metrics = json.loads((run_path / "metrics.json").read_text(encoding="utf-8"))
-        stage_bucket = metrics[best["stage"]][best["model"]]
+        if args.model == "gb":
+            best_payload = json.loads((run_path / "best_params.json").read_text(encoding="utf-8"))
+            rmse_std = best_payload["metrics"]["std_rmse"]
+        else:
+            metrics = json.loads((run_path / "metrics.json").read_text(encoding="utf-8"))
+            stage_bucket = metrics[best["stage"]][best["model"]]
+            rmse_std = stage_bucket["aggregate"]["rmse_std"]
         summary_rows.append(
             {
                 "dataset": dataset_name,
@@ -134,7 +155,7 @@ def main() -> None:
                 "rmse": best["rmse"],
                 "mae": best["mae"],
                 "r2": best["r2"],
-                "rmse_std": stage_bucket["aggregate"]["rmse_std"],
+                "rmse_std": rmse_std,
             }
         )
 
@@ -145,6 +166,15 @@ def main() -> None:
             f"Best {row['dataset']}: {row['model']} ({row['stage']}) | "
             f"RMSE={row['rmse']:.4e} MAE={row['mae']:.4e} R2={row['r2']:.4f}"
         )
+    if args.model == "gb":
+        for dataset_name in _dataset_order(args.dataset):
+            bp = json.loads((run_group_path / dataset_name / "best_params.json").read_text(encoding="utf-8"))
+            print(f"Best params [{dataset_name}]: {bp['best_params']}")
+            print(
+                f"Best mean CV metrics [{dataset_name}] => RMSE={bp['metrics']['mean_rmse']:.4e} "
+                f"MAE={bp['metrics']['mean_mae']:.4e} R2={bp['metrics']['mean_r2']:.4f}"
+            )
+            print(f"Report [{dataset_name}]: {run_group_path / dataset_name / 'report.md'}")
     print(f"Reports root: {run_group_path}")
     print(f"Comparison report: {comparison_path}")
 
