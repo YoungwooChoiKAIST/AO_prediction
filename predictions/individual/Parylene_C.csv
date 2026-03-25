@@ -1,2 +1,2 @@
 Abbrev,Name,Formula,MISSE-2 erosion yield (cm^3/atom),Density [g/cm3],Mass fraction of polymer that is ash,Atomic mass units [g/mole],Volume per repeat unit [cm3],Minimum volume of atoms in repeat unit [cm3],Molecular Parameter,Tensile Modulus [GPa],Dielectric Constant,Thermal Conductivity [W/m-K],Refractive Index,Volume Resistivity [ohm-cm],Oxygen Index [%],"Glass Transition Temp, Tg [°C]",Outgassing - Total Mass Loss [%],"CTE, linear [µm/m-°C]"
-Parylene C,poly(chloro-p-xylylene),,8.7326735487e-48,138.594,0,138.594,1.79E-22,2.00E-23,5.405,3.2,3,0.082,1.64,8.80E+16,0,90,0.15,35
+Parylene C,poly(chloro-p-xylylene),,6.3219030288e-24,1.29,0,138.594,1.79E-22,2.00E-23,5.405,3.2,3,0.082,1.64,8.80E+16,0,90,0.15,35

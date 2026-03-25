@@ -5,8 +5,13 @@ import csv
 import pickle
 from pathlib import Path
 from typing import Any
+import sys
 
 import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 TARGET_COL_DEFAULT = "MISSE-2 erosion yield (cm^3/atom)"
 

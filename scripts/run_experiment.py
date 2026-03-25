@@ -17,13 +17,13 @@ TARGET_COL_DEFAULT = "MISSE-2 erosion yield (cm^3/atom)"
 
 DATASETS = {
     "baseline": {
-        "data_path": "properties_database_STAR_MISSE2_Filtered.csv",
+        "data_path": "properties_database_STAR_MISSE2_Filtered_nonx.csv",
         "feature_set_description": "Molecular features + physical/chemical/etc. numeric properties from the baseline CSV.",
     },
     "x": {
         "data_path": "properties_database_STAR_MISSE2_Filtered_x.csv",
         "feature_set_description": "CSV already includes 'Molecular Parameter' replacing the molecular feature block; remaining numeric properties are used as-is.",
-    },
+    }
 }
 
 
