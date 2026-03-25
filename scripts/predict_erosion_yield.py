@@ -38,6 +38,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--id_col", default="Abbrev", help="Identifier column for per-material files")
     parser.add_argument("--target_col", default=TARGET_COL_DEFAULT, help="Target column name to fill with predictions")
+    parser.add_argument(
+        "--skip_missing_target",
+        action="store_true",
+        default=False,
+        help="If set, rows with blank/invalid target values are excluded from prediction output.",
+    )
     return parser.parse_args()
 
 
@@ -63,7 +69,15 @@ def main() -> None:
     if not rows:
         raise ValueError(f"No rows found in input csv: {input_path}")
 
-    X_full = [[_to_float(row.get(col)) for col in feature_names] for row in rows]
+    if args.skip_missing_target:
+        filtered_rows = [row for row in rows if not np.isnan(_to_float(row.get(args.target_col)))]
+    else:
+        filtered_rows = rows
+
+    if not filtered_rows:
+        raise ValueError("No rows available for prediction after applying skip_missing_target filter.")
+
+    X_full = [[_to_float(row.get(col)) for col in feature_names] for row in filtered_rows]
     X_selected = np.asarray([[r[idx] for idx in selected_features] for r in X_full], dtype=float)
 
     preds = model.predict(X_selected)
@@ -74,17 +88,17 @@ def main() -> None:
     if args.target_col not in fieldnames:
         fieldnames = [*fieldnames, args.target_col]
 
-    for row, pred in zip(rows, preds):
+    for row, pred in zip(filtered_rows, preds):
         row[args.target_col] = f"{float(pred):.10e}"
 
     with output_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(filtered_rows)
 
     individual_dir = Path(args.individual_dir)
     individual_dir.mkdir(parents=True, exist_ok=True)
-    for idx, row in enumerate(rows):
+    for idx, row in enumerate(filtered_rows):
         key = (row.get(args.id_col) or "").strip() or f"row_{idx:03d}"
         safe_key = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in key)
         out_file = individual_dir / f"{safe_key}.csv"
