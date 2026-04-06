@@ -57,6 +57,22 @@ def _std(values: List[float]) -> float:
     return math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
 
 
+def _inverse_rmse_weights(metrics: Dict[str, object], model_order: List[str]) -> List[float]:
+    epsilon = 1e-18
+    inv_values: List[float] = []
+    for name in model_order:
+        baseline = metrics["baseline"].get(name)
+        if baseline is None:
+            inv_values.append(1.0)
+            continue
+        rmse = float(baseline["aggregate"]["rmse_mean"])
+        inv_values.append(1.0 / max(rmse, epsilon))
+    denom = sum(inv_values)
+    if denom <= 0.0:
+        return [1.0 / len(model_order)] * len(model_order)
+    return [v / denom for v in inv_values]
+
+
 def _corr(x: List[float], y: List[float]) -> float:
     mx = sum(x) / len(x)
     my = sum(y) / len(y)
@@ -741,6 +757,39 @@ def run_experiment(
                     "y_pred_log": _safe_log10(y_pred, target_spec.epsilon),
                     "stage": "baseline",
                     "model": model_name,
+                }
+            )
+
+    blend_order = ["GradientBoostingRegressor", "RandomForestRegressor", "RidgeCV", "LassoCV"]
+    if "WeightedBlendRegressor" in registry:
+        blend_weights = _inverse_rmse_weights(metrics, blend_order)
+        best_cv = cross_validate(
+            X,
+            y,
+            model_name="WeightedBlendRegressor",
+            seed=seed,
+            n_splits=n_splits,
+            transformer=transformer,
+            params={"weights": blend_weights},
+            feature_select_k=feature_select_k,
+        )
+        metrics["tuned"]["WeightedBlendRegressor"] = {
+            "folds": best_cv.metrics_by_fold,
+            "aggregate": best_cv.aggregate,
+            "params": {"weights": blend_weights, "weight_order": blend_order},
+        }
+        for i in range(len(y)):
+            y_true = y[i]
+            y_pred = best_cv.oof_predictions[i]
+            oof_rows.append(
+                {
+                    "row_id": i,
+                    "y_true": y_true,
+                    "y_pred": y_pred,
+                    "y_true_log": _safe_log10(y_true, target_spec.epsilon),
+                    "y_pred_log": _safe_log10(y_pred, target_spec.epsilon),
+                    "stage": "tuned",
+                    "model": "WeightedBlendRegressor",
                 }
             )
 
