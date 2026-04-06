@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 import numpy as np
-from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor, VotingRegressor
 from sklearn.linear_model import ElasticNetCV, LassoCV, RidgeCV
 
 
@@ -13,6 +13,7 @@ def get_model_registry(seed: int) -> Dict[str, Any]:
         "LassoCV": build_model("LassoCV", seed=seed),
         "RandomForestRegressor": build_model("RandomForestRegressor", seed=seed),
         "GradientBoostingRegressor": build_model("GradientBoostingRegressor", seed=seed),
+        "WeightedBlendRegressor": build_model("WeightedBlendRegressor", seed=seed),
     }
 
 
@@ -45,11 +46,11 @@ def build_model(model_name: str, seed: int, params: Dict[str, float | int] | Non
     params = params or {}
 
     if model_name == "RidgeCV":
-        alphas = np.logspace(-6, 6, 41)
+        alphas = np.logspace(-10, 8, 91)
         return RidgeCV(alphas=alphas, cv=5)
 
     if model_name == "LassoCV":
-        alphas = np.logspace(-8, 2, 70)
+        alphas = np.logspace(-12, 4, 121)
         return LassoCV(alphas=alphas, cv=5, max_iter=20000, random_state=seed)
 
     if model_name == "RandomForestRegressor":
@@ -69,6 +70,21 @@ def build_model(model_name: str, seed: int, params: Dict[str, float | int] | Non
             min_samples_leaf=int(params.get("min_samples_leaf", 1)),
             subsample=float(params.get("subsample", 1.0)),
             random_state=seed,
+        )
+
+    if model_name == "WeightedBlendRegressor":
+        weights = params.get("weights")
+        if not isinstance(weights, list) or len(weights) != 4:
+            # Order: GBR, RF, Ridge, Lasso
+            weights = [0.40, 0.15, 0.20, 0.25]
+        return VotingRegressor(
+            estimators=[
+                ("gbr", build_model("GradientBoostingRegressor", seed=seed, params={})),
+                ("rf", build_model("RandomForestRegressor", seed=seed, params={})),
+                ("ridge", build_model("RidgeCV", seed=seed, params={})),
+                ("lasso", build_model("LassoCV", seed=seed, params={})),
+            ],
+            weights=[float(w) for w in weights],
         )
 
     raise ValueError(f"Unknown model: {model_name}")
