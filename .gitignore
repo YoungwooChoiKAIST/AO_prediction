@@ -5,6 +5,8 @@ __pycache__/
 # Run artifacts
 runs/*/models/
 runs/*
+runs_final/*
+manuscript/*
 *.pkl
 predictions/*
 backup/*

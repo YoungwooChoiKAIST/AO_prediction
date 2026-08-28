@@ -1,0 +1,13 @@
+﻿Abbrev,Name,Formula,H/C ratio,O/C ratio,N/C ratio,F/C ratio,Other/C ratio,MISSE-2 erosion yield (cm^3/atom),Density [g/cm3],Mass fraction of polymer that is ash,Volume Resistivity [ohm-cm],Oxygen Index [%],Glass Transition Temp [C],Outgassing - Total Mass Loss [%],"CTE, linear [µm/m-°C]",Ultimate Tensile Strength [MPa],Specific Heat Capacity [J/kg-K]
+Kapton XC,Polyimide [Kapton® XC (10–7 ohm/sq)],C22H10N2O5,0.454545,0.227273,0.0909091,0,0,2.20E-24,1.49,0.004,1.00E+12,38,380,0.54,30,117,1090
+PI (Kapton E),Polyimide (PMDA) [Kapton® E],C22H10N2O5,0.454545,0.227273,0.0909091,0,0,2.83E-24,1.42,0.004,1.50E+17,56,360,0.39,13,276,1090
+PMP,Polymethylpentene [TPX® DX845 Natural],C6H12,2,0,0,0,0,4.45E-24,0.83,0.0001,1.00E+16,17,25,4,110,28.3,2000
+PEN,Polyethylene naphthalate (PEN),C14H10O4,0.714286,0.285714,0,0,0,3.30E-24,1.36,0.0002,1.00E+15,30,120,1.2,20,282,1130
+PI Vespel,"Polyimide
+[Vespel®]",C22H10N2O5,0.454545,0.227273,0.0909091,0,0,2.94E-24,1.43,0.004,1.00E+14,53,300,0.45,54,86.2,1130
+PVC,"Polyvinyl chloride
+[Clear-Lay® rigid PVC]",C2H3Cl,1.5,0,0,0,0.5,1.74E-24,1.38,0.0001,3.82E+15,47,80,2,80,71,1260
+PAI,Polyamide-imide [Torlon® 4203],C20H12N2O4,0.6,0.2,0.1,0,0,1.74E-24,1.42,0.001,2.00E+17,45,260,0.8,30.6,192,1013
+PVOH,Polyvinyl alcohol [MonoSol M1000],C2H4O,2,0.5,0,0,0,3.14E-24,1.19,0.0005,1.00E+06,23,80,3.5,90,70,1681
+Kapton CB,Polyimide (PMDA) [Kapton® CB],C22H10N2O5,0.454545,0.227273,0.0909091,0,0,2.70E-24,1.42,0.004,1.00E+16,40,385,1.34,20,231,1090
+PES,Polyethersulfone,C12H8O3S,0.666667,0.25,0,0,0.083333,2.79E-24,1.37,0.0001,1.00E+17,36,225,0.7,45,85,1235

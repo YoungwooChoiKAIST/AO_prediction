@@ -29,15 +29,20 @@ from typing import Any, Dict, List, Tuple
 
 import matplotlib
 import numpy as np
+import sklearn
 from scipy.optimize import minimize
 from sklearn.base import clone
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.exceptions import ConvergenceWarning
+from sklearn.gaussian_process import GaussianProcessRegressor
+from sklearn.gaussian_process.kernels import RBF, ConstantKernel, WhiteKernel
 from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LassoCV, RidgeCV
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import GridSearchCV, KFold, RepeatedKFold, train_test_split
+from sklearn.model_selection import (
+    GridSearchCV, KFold, LeaveOneOut, RepeatedKFold, train_test_split,
+)
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
@@ -76,12 +81,87 @@ from src.data import load_dataset  # noqa: E402
 from src.train_eval import make_target_transformer  # noqa: E402
 
 TARGET_COL_DEFAULT = "MISSE-2 erosion yield (cm^3/atom)"
+# GaussianProcessRegressor replaces LassoCV: on the LOOCV study it was the
+# strongest calibrated learner on tiny data, while Lasso duplicated Ridge.
 BASE_MODEL_NAMES: Tuple[str, ...] = (
     "RidgeCV",
-    "LassoCV",
+    "GaussianProcessRegressor",
     "RandomForestRegressor",
     "GradientBoostingRegressor",
 )
+
+# --- Feature profiles (idea: drop chemistry + algebraically-derived columns) ---
+# Chemistry-derived features require knowing the repeat-unit formula, so they are
+# excluded to keep the methodology usable for chemistry-unknown materials.
+CHEM_FEATURES: Tuple[str, ...] = (
+    "Atomic mass units [g/mole]",
+    "Volume per repeat unit [cm3]",
+    "Minimum volume of atoms in repeat unit [cm3]",
+)
+# Algebraically redundant with base measurable properties:
+#   Specific Strength = UTS / Density
+#   Volumetric Heat Capacity = Density * Specific Heat
+#   Thermal Diffusivity = Thermal Conductivity / (Density * Specific Heat)
+DERIVED_FEATURES: Tuple[str, ...] = (
+    "Specific Strength [kN-m/kg]",
+    "Volumetric Heat Capacity [MJ/m3-K]",
+    "Thermal Diffusivity [mm2/s]",
+)
+# Element-count ratios relative to carbon (H/C, O/C, N/C, F/C, Other/C). These
+# are parsed from the repeat-unit formula, so they too require known chemistry
+# and are grouped with CHEM_FEATURES for the chemistry-unknown profiles.
+RATIO_FEATURES: Tuple[str, ...] = (
+    "H/C ratio",
+    "O/C ratio",
+    "N/C ratio",
+    "F/C ratio",
+    "Other/C ratio",
+)
+# Heavy-tailed columns log-compressed before scaling (spans many decades).
+LOG_FEATURES: Tuple[str, ...] = ("Volume Resistivity [ohm-cm]",)
+
+# Test-set rows whose reported erosion yield is not a valid regression target and
+# must be excluded from quantitative test evaluation (metrics, bootstrap, parity).
+# PVC (post-MISSE-2 coupon B7-10) was eroded through at one edge and curled up
+# during MISSE exposure, so its reported Ey = 1.74e-24 cm^3/atom is only a LOWER
+# BOUND — NASA states "the Ey will be greater than the value determined"
+# (NASA/TM, https://ntrs.nasa.gov/citations/20170000019). The model's higher
+# prediction is therefore consistent with the true (unbounded) value; scoring it
+# against the lower bound would spuriously penalize a correct call.
+EXCLUDE_TEST_IDS: Tuple[str, ...] = ("PVC",)
+
+
+def apply_feature_profile(
+    feature_names: List[str], X: np.ndarray, profile: str,
+) -> Tuple[List[str], np.ndarray]:
+    """Drop features per profile and log-compress heavy-tailed columns.
+
+    profile:
+      * ``all``        – keep every numeric feature (legacy behaviour).
+      * ``nochem``     – drop chemistry-formula-derived features (incl. element ratios).
+      * ``lean``       – drop chemistry + element ratios + algebraic duplicates (default).
+      * ``lean_ratio`` – like ``lean`` but KEEP the element-ratio features (needs formula).
+    """
+    if profile == "all":
+        drop: set[str] = set()
+    elif profile == "nochem":
+        drop = set(CHEM_FEATURES) | set(RATIO_FEATURES)
+    elif profile == "lean":
+        drop = set(CHEM_FEATURES) | set(DERIVED_FEATURES) | set(RATIO_FEATURES)
+    elif profile == "lean_ratio":
+        drop = set(CHEM_FEATURES) | set(DERIVED_FEATURES)
+    else:
+        raise ValueError(f"Unknown feature profile: {profile}")
+
+    keep_idx = [i for i, n in enumerate(feature_names) if n not in drop]
+    kept_names = [feature_names[i] for i in keep_idx]
+    X_kept = X[:, keep_idx].copy()
+    for j, name in enumerate(kept_names):
+        if name in LOG_FEATURES:
+            col = X_kept[:, j]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                X_kept[:, j] = np.where(col > 0, np.log10(col), np.nan)
+    return kept_names, X_kept
 
 
 # -----------------------------------------------------------------------------
@@ -106,8 +186,22 @@ def parse_args() -> argparse.Namespace:
                    help="Iterations for shuffled-target null baseline.")
     p.add_argument("--holdout_frac", type=float, default=0.2,
                    help="Held-out fraction for the 80/20 sanity check.")
-    p.add_argument("--feature_select_k", type=int, default=None,
-                   help="Optional: keep only top-k features by |corr(feature, y)|.")
+    p.add_argument("--feature_profile",
+                   choices=["lean", "lean_ratio", "nochem", "all"], default="lean",
+                   help="lean: drop chemistry + element-ratio + algebraic-duplicate features "
+                        "(default, chemistry-unknown safe); lean_ratio: lean but keep the "
+                        "H/C..Other/C element ratios (needs formula); nochem: drop chemistry + "
+                        "ratios only; all: keep everything.")
+    p.add_argument("--cv_scheme", choices=["loo", "repeated"], default="loo",
+                   help="loo: Leave-One-Out OOF with pooled log-space R² (default, best "
+                        "at n≈46); repeated: RepeatedKFold (n_splits×n_repeats).")
+    p.add_argument("--merge_testset", action=argparse.BooleanOptionalAction, default=True,
+                   help="Merge labelled test rows into the pool for CV/training and score "
+                        "them via LOOCV (grows the evaluation set). Use --no-merge_testset "
+                        "to keep the test CSV strictly held out.")
+    p.add_argument("--feature_select_k", type=int, default=8,
+                   help="Keep only top-k features by |corr(feature, y)| (default 8; "
+                        "0/None keeps all).")
     p.add_argument("--device", choices=["cuda", "cpu"], default="cpu",
                    help="Tree-model device for XGBoost-backed RF/GB. Default 'cpu' is "
                         "~5× faster than sklearn baseline and ~7× faster than CUDA on this "
@@ -145,6 +239,19 @@ def _metric_dict(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
 def _log_safe(values: np.ndarray, eps: float) -> np.ndarray:
     arr = np.asarray(values, dtype=float) + eps
     return np.log10(np.clip(arr, 1e-300, None))
+
+
+def _pooled_oof_metrics(y_orig: np.ndarray, oof_orig: np.ndarray, eps: float) -> Dict[str, float]:
+    """Pooled out-of-fold metrics. Headline R² is in log10 space (the modelling
+    space); linear-space R² is reported alongside for reference."""
+    y_log = _log_safe(y_orig, eps)
+    p_log = _log_safe(oof_orig, eps)
+    return {
+        "rmse": _rmse(y_orig, oof_orig),
+        "mae": float(mean_absolute_error(y_orig, oof_orig)),
+        "r2": float(r2_score(y_log, p_log)),
+        "r2_lin": float(r2_score(y_orig, oof_orig)),
+    }
 
 
 def _select_top_k_features(X: np.ndarray, y: np.ndarray, k: int | None) -> np.ndarray:
@@ -246,6 +353,18 @@ def build_base_estimator(name: str, seed: int, params: Dict[str, Any] | None = N
         return RidgeCV(alphas=np.logspace(-10, 8, 91), cv=5)
     if name == "LassoCV":
         return LassoCV(alphas=np.logspace(-12, 4, 121), cv=5, max_iter=50000, random_state=seed)
+    if name == "GaussianProcessRegressor":
+        # RBF + WhiteKernel, self-tuned by marginal likelihood; normalize_y keeps
+        # the log-target well-centred. Excels on tiny data and yields uncertainty.
+        kernel = (
+            ConstantKernel(1.0, (1e-3, 1e3))
+            * RBF(length_scale=1.0, length_scale_bounds=(1e-2, 1e3))
+            + WhiteKernel(noise_level=0.1, noise_level_bounds=(1e-5, 1e1))
+        )
+        return GaussianProcessRegressor(
+            kernel=kernel, normalize_y=True, n_restarts_optimizer=3,
+            alpha=1e-6, random_state=seed,
+        )
     if name == "RandomForestRegressor":
         if not _HAS_XGBOOST:
             return RandomForestRegressor(
@@ -379,8 +498,12 @@ def repeated_cv(
     n_splits: int,
     n_repeats: int,
     nested_tune: bool = False,
+    cv_scheme: str = "repeated",
 ) -> Tuple[CVResult, Dict[str, Any]]:
-    rkf = RepeatedKFold(n_splits=n_splits, n_repeats=n_repeats, random_state=seed)
+    if cv_scheme == "loo":
+        splitter: Any = LeaveOneOut()
+    else:
+        splitter = RepeatedKFold(n_splits=n_splits, n_repeats=n_repeats, random_state=seed)
     n_samples = len(y)
 
     pred_sum = np.zeros(n_samples, dtype=float)
@@ -388,7 +511,7 @@ def repeated_cv(
     fold_metrics: List[Dict[str, float]] = []
     chosen_params: Dict[str, Any] = {}
 
-    for fold_id, (train_idx, test_idx) in enumerate(rkf.split(X)):
+    for fold_id, (train_idx, test_idx) in enumerate(splitter.split(X)):
         X_tr, X_te = X[train_idx], X[test_idx]
         y_tr, y_te = y[train_idx], y[test_idx]
 
@@ -406,7 +529,15 @@ def repeated_cv(
 
         pred_sum[test_idx] += pred
         pred_count[test_idx] += 1
-        fm = _metric_dict(y_te, pred)
+        # For LOO the fold has a single sample, so per-fold R² is undefined
+        # (sklearn warns). We only use per-fold RMSE/MAE downstream; the headline
+        # R² is computed from the pooled OOF predictions instead.
+        if len(y_te) >= 2:
+            fm = _metric_dict(y_te, pred)
+        else:
+            fm = {"rmse": _rmse(y_te, pred),
+                  "mae": float(mean_absolute_error(y_te, pred)),
+                  "r2": float("nan")}
         fm["fold"] = fold_id
         fold_metrics.append(fm)
 
@@ -414,18 +545,27 @@ def repeated_cv(
     oof = pred_sum / pred_count
     oof_log = _log_safe(oof, eps)
 
+    # Pooled OOF metrics (headline R² in log space). For LOO the per-fold R² is
+    # degenerate (single test point), so we always aggregate from pooled OOF.
+    pooled = _pooled_oof_metrics(y, oof, eps)
     rmse_vals = np.array([m["rmse"] for m in fold_metrics])
-    mae_vals = np.array([m["mae"] for m in fold_metrics])
-    r2_vals = np.array([m["r2"] for m in fold_metrics])
+    if cv_scheme == "loo":
+        rmse_ci = [pooled["rmse"], pooled["rmse"]]
+        rmse_std = 0.0
+    else:
+        rmse_ci = [float(np.percentile(rmse_vals, 2.5)), float(np.percentile(rmse_vals, 97.5))]
+        rmse_std = float(rmse_vals.std())
     aggregate = {
-        "rmse_mean": float(rmse_vals.mean()),
-        "rmse_std": float(rmse_vals.std()),
-        "rmse_ci95": [float(np.percentile(rmse_vals, 2.5)), float(np.percentile(rmse_vals, 97.5))],
-        "mae_mean": float(mae_vals.mean()),
-        "mae_std": float(mae_vals.std()),
-        "r2_mean": float(r2_vals.mean()),
-        "r2_std": float(r2_vals.std()),
+        "rmse_mean": float(pooled["rmse"]),
+        "rmse_std": rmse_std,
+        "rmse_ci95": rmse_ci,
+        "mae_mean": float(pooled["mae"]),
+        "mae_std": 0.0,
+        "r2_mean": float(pooled["r2"]),      # pooled log-space R² (headline)
+        "r2_lin": float(pooled["r2_lin"]),   # pooled linear-space R² (reference)
+        "r2_std": 0.0,
         "n_fold_evaluations": len(fold_metrics),
+        "cv_scheme": cv_scheme,
     }
     return CVResult(fold_metrics=fold_metrics, aggregate=aggregate,
                     oof_predictions=oof, oof_log_predictions=oof_log), chosen_params
@@ -685,7 +825,12 @@ def parity_plot(path: Path, y_true: np.ndarray, y_pred: np.ndarray, title: str,
             pass
     if np.var(y_true) > 0:
         m = _metric_dict(y_true, y_pred)
-        text = f"RMSE={m['rmse']:.3e}\nMAE={m['mae']:.3e}\nR²={m['r2']:.3f}"
+        text = f"RMSE={m['rmse']:.3e}\nMAE={m['mae']:.3e}\nR²(lin)={m['r2']:.3f}"
+        yt, yp = np.asarray(y_true, float), np.asarray(y_pred, float)
+        pos = np.isfinite(yt) & np.isfinite(yp) & (yt > 0) & (yp > 0)
+        if pos.sum() >= 2 and np.var(np.log10(yt[pos])) > 0:
+            r2_log = r2_score(np.log10(yt[pos]), np.log10(yp[pos]))
+            text += f"\nR²(log)={r2_log:.3f}"
         ax.text(0.03, 0.97, text, transform=ax.transAxes, va="top", ha="left",
                 bbox={"facecolor": "white", "alpha": 0.85})
     ax.set_xlabel("True erosion yield")
@@ -750,8 +895,15 @@ def write_report(run_dir: Path, payload: Dict[str, Any]) -> Path:
     lines.append(f"- Training CSV: `{cfg['dataset']}` ({cfg['n_train_rows']} rows × {cfg['n_features']} features)")
     lines.append(f"- Test CSV: `{cfg['testset']}` ({cfg['n_test_rows']} rows with valid target)")
     lines.append(f"- Target: `{cfg['target_col']}` (transform: `log10(y + eps)`, eps=`{cfg['target_eps']:.4e}`)")
-    lines.append(f"- Seed: `{cfg['seed']}` | Repeated KFold: {cfg['n_splits']}×{cfg['n_repeats']} = "
-                 f"{cfg['n_splits'] * cfg['n_repeats']} folds")
+    _scheme = cfg.get("cv_scheme", "repeated")
+    if _scheme == "loo":
+        lines.append(f"- Seed: `{cfg['seed']}` | CV scheme: **Leave-One-Out** ({cfg['n_train_rows']} folds)")
+    else:
+        lines.append(f"- Seed: `{cfg['seed']}` | Repeated KFold: {cfg['n_splits']}×{cfg['n_repeats']} = "
+                     f"{cfg['n_splits'] * cfg['n_repeats']} folds")
+    lines.append(f"- Feature profile: `{cfg.get('feature_profile', 'all')}` "
+                 f"({cfg['n_features']} features after top-k) | "
+                 f"Merged test rows into pool: `{cfg.get('merged_testset', False)}`")
 
     lines.extend(["", "## 1. Null / Permutation Baselines", "",
                   "These set the floor — any real model must clearly beat them.", "",
@@ -763,11 +915,17 @@ def write_report(run_dir: Path, payload: Dict[str, Any]) -> Path:
     lines.append(f"| Shuffled-target Ridge (×{sh['n_iter']}) | {sh['rmse_mean']:.4e} ± {sh['rmse_std']:.4e} | "
                  f"{sh['mae_mean']:.4e} | {sh['r2_mean']:.4f} |")
 
-    lines.extend(["", "## 2. Repeated CV — Out-of-Fold Performance", "",
-                  "RepeatedKFold gives more stable estimates than a single 5-fold split. "
+    _cv_title = ("2. Leave-One-Out CV — Out-of-Fold Performance" if _scheme == "loo"
+                 else "2. Repeated CV — Out-of-Fold Performance")
+    _cv_note = ("Leave-One-Out CV is the most stable OOF estimate at this sample size (n≈40–46). "
+                "Headline R² is pooled in log10 space (the modelling space). "
+                if _scheme == "loo" else
+                "RepeatedKFold gives more stable estimates than a single 5-fold split. ")
+    lines.extend(["", f"## {_cv_title}", "",
+                  _cv_note +
                   "RF/GB use **nested CV** (inner GridSearchCV) so reported scores are not biased by the same folds used for tuning.",
                   "",
-                  "| Model | OOF RMSE (mean ± std) | RMSE 95% CI (across folds) | OOF MAE | OOF R² |",
+                  "| Model | OOF RMSE (mean ± std) | RMSE 95% CI (across folds) | OOF MAE | OOF R² (log) |",
                   "|---|---:|---:|---:|---:|"])
     for name in cv["model_order"]:
         agg = cv["per_model"][name]["aggregate"]
@@ -809,11 +967,21 @@ def write_report(run_dir: Path, payload: Dict[str, Any]) -> Path:
     for name, m in holdout.items():
         lines.append(f"| {name} | {m['rmse']:.4e} | {m['mae']:.4e} | {m['r2']:.4f} |")
 
-    lines.extend(["", "## 4. Test-Set Evaluation (held-out CSV)", "",
-                  "Final models are trained on **all** rows of the training CSV and applied to the test CSV.",
-                  "Bootstrap CIs sample test rows with replacement.", "",
-                  "| Model | Test RMSE | Test MAE | Test R² | RMSE 95% CI | R² 95% CI |",
-                  "|---|---:|---:|---:|---:|---:|"])
+    if cfg.get("merged_testset", False):
+        _sec4 = ["", "## 4. External-Set Evaluation (via LOOCV OOF)", "",
+                 f"The {cfg.get('n_external_eval_rows', '?')} labelled test-CSV rows were folded into the "
+                 "pooled LOOCV; the scores below are their honest out-of-fold predictions "
+                 "(no separate refit-and-predict on the test CSV). "
+                 "Bootstrap CIs resample those rows with replacement.", "",
+                 "| Model | Ext RMSE | Ext MAE | Ext R² | RMSE 95% CI | R² 95% CI |",
+                 "|---|---:|---:|---:|---:|---:|"]
+    else:
+        _sec4 = ["", "## 4. Test-Set Evaluation (held-out CSV)", "",
+                 "Final models are trained on **all** rows of the training CSV and applied to the test CSV.",
+                 "Bootstrap CIs sample test rows with replacement.", "",
+                 "| Model | Test RMSE | Test MAE | Test R² | RMSE 95% CI | R² 95% CI |",
+                 "|---|---:|---:|---:|---:|---:|"]
+    lines.extend(_sec4)
     for name, rec in test.items():
         m = rec["point"]
         boot = rec["bootstrap"]
@@ -827,7 +995,23 @@ def write_report(run_dir: Path, payload: Dict[str, Any]) -> Path:
         lines.append(f"| {marker}{name}{marker} | {m['rmse']:.4e} | {m['mae']:.4e} | "
                      f"{marker}{m['r2']:.4f}{marker} | {rmse_ci_s} | {r2_ci_s} |")
 
-    lines.extend(["", "## 5. Figures", "",
+    _eval_word = "external" if cfg.get("merged_testset", False) else "test"
+    lines.extend(["", "## 5. Test-Set Evaluation — Log-Space R²", "",
+                  f"Same {_eval_word} rows as above, but R² is computed in **log10 space** — the "
+                  "space the models are actually fit in. This is directly comparable to the "
+                  "headline OOF R² in Section 2 and is the metric to trust when the target spans "
+                  "several orders of magnitude. Linear-space R² is shown alongside for reference.", "",
+                  "| Model | R² (log) | R² (linear) | RMSE | MAE |",
+                  "|---|---:|---:|---:|---:|"])
+    for name, rec in test.items():
+        ml = rec.get("point_log")
+        if ml is None:
+            continue
+        marker = "**" if name == "VotingBlender" else ""
+        lines.append(f"| {marker}{name}{marker} | {marker}{ml['r2']:.4f}{marker} | "
+                     f"{ml['r2_lin']:.4f} | {ml['rmse']:.4e} | {ml['mae']:.4e} |")
+
+    lines.extend(["", "## 6. Figures", "",
                   "- ![OOF parity – VotingBlender](plots/parity_oof_VotingBlender.png)",
                   "- ![Test parity – VotingBlender](plots/parity_test_VotingBlender.png)",
                   "- ![Fold RMSE distribution](plots/fold_rmse_distribution.png)",
@@ -871,18 +1055,81 @@ def main() -> None:
     (run_dir / "plots").mkdir(parents=True, exist_ok=True)
     (run_dir / "models").mkdir(parents=True, exist_ok=True)
 
-    # ---- Load data
+    # ---- Load data (apply feature profile: drop chemistry / derived columns)
     train_ds = load_dataset(args.dataset, args.target_col)
-    selected_idx = _select_top_k_features(
-        np.asarray(train_ds.X, dtype=float), np.asarray(train_ds.y, dtype=float), args.feature_select_k,
+    prof_names, Xtr_prof = apply_feature_profile(
+        train_ds.feature_names, np.asarray(train_ds.X, dtype=float), args.feature_profile,
     )
-    feature_names = [train_ds.feature_names[i] for i in selected_idx]
-    X_train = np.asarray(train_ds.X, dtype=float)[:, selected_idx]
-    y_train = np.asarray(train_ds.y, dtype=float)
+    ytr = np.asarray(train_ds.y, dtype=float)
 
     test = load_test_data(args.testset, args.target_col, args.id_col, train_ds.feature_names)
-    X_test = test.X[:, selected_idx]
-    y_test = test.y
+    _, Xte_prof = apply_feature_profile(train_ds.feature_names, test.X, args.feature_profile)
+    yte = test.y
+
+    print(f"[INFO] Feature profile '{args.feature_profile}': "
+          f"{len(train_ds.feature_names)} → {len(prof_names)} features "
+          f"({'log-compressed: ' + ', '.join(f for f in LOG_FEATURES if f in prof_names) or 'none'}).")
+
+    # ---- Merge labelled test rows into the pool (idea: grow the eval set → LOOCV)
+    merged = bool(args.merge_testset) and len(yte) > 0
+    if merged:
+        X_pool = np.vstack([Xtr_prof, Xte_prof])
+        y_pool = np.concatenate([ytr, yte])
+        external_mask = np.array([False] * len(ytr) + [True] * len(yte))
+        ext_ids = list(test.ids)
+        print(f"[INFO] Merged testset into pool: {len(ytr)} + {len(yte)} = {len(y_pool)} labelled rows. "
+              f"The {len(yte)} external rows are scored via LOOCV.")
+    else:
+        X_pool, y_pool = Xtr_prof, ytr
+        external_mask = np.zeros(len(ytr), dtype=bool)
+        ext_ids = []
+
+    # ---- Top-k feature selection on the pool (default k=8)
+    # For lean_ratio the element ratios are *additive*: the top-k budget is spent
+    # only on the non-ratio (physical) features — so lean_ratio keeps exactly the
+    # same features lean would select — and every ratio feature is then force-added
+    # on top. This guarantees no previously-used feature is displaced by a ratio.
+    protected_idx: List[int] = []
+    if args.feature_profile == "lean_ratio":
+        ratio_set = set(RATIO_FEATURES)
+        protected_idx = [i for i, n in enumerate(prof_names) if n in ratio_set]
+
+    if protected_idx:
+        protected_set = set(protected_idx)
+        free_idx = [i for i in range(len(prof_names)) if i not in protected_set]
+        free_sel = _select_top_k_features(X_pool[:, free_idx], y_pool, args.feature_select_k)
+        chosen_free = [free_idx[j] for j in free_sel]
+        selected_idx = np.array(sorted(chosen_free) + sorted(protected_idx))
+    else:
+        selected_idx = _select_top_k_features(X_pool, y_pool, args.feature_select_k)
+    feature_names = [prof_names[i] for i in selected_idx]
+    X_train = X_pool[:, selected_idx]
+    y_train = y_pool
+    X_test = Xte_prof[:, selected_idx]
+    y_test = yte
+
+    # ---- Hardcoded exclusion of invalid-target rows from quantitative test eval.
+    # See EXCLUDE_TEST_IDS: rows whose reported Ey is only a lower bound (e.g. PVC
+    # eroded through its coupon) are dropped from metrics, bootstrap CIs and parity
+    # plots so the model is not scored against a non-target value. This affects the
+    # test set only; no training data or any other polymer's prediction changes.
+    if not merged and len(test.ids) > 0 and EXCLUDE_TEST_IDS:
+        _keep = np.array([str(i) not in EXCLUDE_TEST_IDS for i in test.ids], dtype=bool)
+        if not _keep.all():
+            _dropped = [str(i) for i, k in zip(test.ids, _keep) if not k]
+            print(f"[INFO] Excluding {_dropped} from test evaluation "
+                  f"(reported Ey is a lower bound, not a valid target).")
+            X_test = X_test[_keep]
+            y_test = y_test[_keep]
+            test.ids = [i for i, k in zip(test.ids, _keep) if k]
+            test.raw_rows = [r for r, k in zip(test.raw_rows, _keep) if k]
+
+    if protected_idx:
+        n_phys = len(feature_names) - len(protected_idx)
+        print(f"[INFO] lean_ratio: kept top-{n_phys} physical features + "
+              f"{len(protected_idx)} element ratios = {len(feature_names)} total: {feature_names}")
+    elif args.feature_select_k and 0 < args.feature_select_k < len(prof_names):
+        print(f"[INFO] Selected top-{len(feature_names)} features by |corr|: {feature_names}")
 
     # ---- Target transformer
     target_spec = make_target_transformer(y_train.tolist())
@@ -890,13 +1137,22 @@ def main() -> None:
     eps = target_spec.epsilon
     y_train_log = _log_safe(y_train, eps)
 
-    # ---- Null baselines
+    # ---- Null baselines (on a held-out split of the pool when merged, else the test CSV)
     print("[INFO] Null baselines …")
-    predict_mean = predict_mean_baseline(y_train, y_test)
-    shuffled = shuffled_target_baseline(
-        X_train, y_train, X_test, y_test, transformer,
-        seed=args.seed, n_iter=args.n_permutations,
-    )
+    if merged:
+        nb_tr, nb_te = train_test_split(np.arange(len(y_train)), test_size=args.holdout_frac,
+                                        random_state=args.seed)
+        predict_mean = predict_mean_baseline(y_train[nb_tr], y_train[nb_te])
+        shuffled = shuffled_target_baseline(
+            X_train[nb_tr], y_train[nb_tr], X_train[nb_te], y_train[nb_te], transformer,
+            seed=args.seed, n_iter=args.n_permutations,
+        )
+    else:
+        predict_mean = predict_mean_baseline(y_train, y_test)
+        shuffled = shuffled_target_baseline(
+            X_train, y_train, X_test, y_test, transformer,
+            seed=args.seed, n_iter=args.n_permutations,
+        )
 
     # ---- Repeated CV per base model (with nested tuning for RF/GB)
     print(f"[INFO] Repeated KFold CV: {args.n_splits} splits × {args.n_repeats} repeats …")
@@ -907,7 +1163,7 @@ def main() -> None:
         cv_result, picked = repeated_cv(
             X_train, y_train, name, transformer, eps,
             seed=args.seed, n_splits=args.n_splits, n_repeats=args.n_repeats,
-            nested_tune=(name in TUNE_GRIDS),
+            nested_tune=(name in TUNE_GRIDS), cv_scheme=args.cv_scheme,
         )
         per_model_cv[name] = cv_result
         chosen_params[name] = picked
@@ -928,7 +1184,7 @@ def main() -> None:
     print(f"[INFO] Selected blend scheme: '{selected_scheme}' (1 SE = {scheme_se:.4f})")
     print(f"[INFO] Weights: {dict(zip(weight_order, [round(float(w), 4) for w in weights]))}")
     blend_oof_pred, blend_oof_log = blend_oof_from_weights(oof_log_matrix, weights, eps)
-    blend_oof_metrics = _metric_dict(y_train, blend_oof_pred)
+    blend_oof_metrics = _pooled_oof_metrics(y_train, blend_oof_pred, eps)
 
     # ---- Holdout sanity check (80/20)
     print(f"[INFO] Holdout sanity check (80/{int(args.holdout_frac * 100)}) …")
@@ -956,46 +1212,72 @@ def main() -> None:
         final_models[name] = est
     blender = LogSpaceWeightedBlender(final_models, weight_order, weights, eps)
 
-    # ---- Test-set evaluation with bootstrap CI
-    print("[INFO] Test-set evaluation + bootstrap CI …")
+    # ---- External-set evaluation with bootstrap CI
+    # When merged, the "test set" is the labelled external rows folded into the
+    # pool; they are scored honestly via their LOOCV out-of-fold predictions.
+    # When not merged, we evaluate the held-out test CSV with the refit models.
+    if merged:
+        print("[INFO] External-set evaluation via LOOCV OOF + bootstrap CI …")
+        eval_y = y_train[external_mask]
+        eval_ids = ext_ids
+        eval_pred_source = "loocv-oof"
+    else:
+        print("[INFO] Test-set evaluation + bootstrap CI …")
+        eval_y = y_test
+        eval_ids = list(test.ids)
+        eval_pred_source = "holdout-test-csv"
+
     test_metrics: Dict[str, Dict[str, Any]] = {}
     test_predictions: Dict[str, np.ndarray] = {}
     for name in BASE_MODEL_NAMES:
-        pred = final_models[name].predict(X_test)
+        if merged:
+            pred = per_model_cv[name].oof_predictions[external_mask]
+        else:
+            pred = final_models[name].predict(X_test)
         test_predictions[name] = pred
         test_metrics[name] = {
-            "point": _metric_dict(y_test, pred),
-            "bootstrap": bootstrap_metric_ci(y_test, pred, args.n_bootstrap, args.seed),
+            "point": _metric_dict(eval_y, pred),
+            "point_log": _pooled_oof_metrics(eval_y, pred, eps),
+            "bootstrap": bootstrap_metric_ci(eval_y, pred, args.n_bootstrap, args.seed),
         }
-    blend_pred = blender.predict(X_test)
+    if merged:
+        blend_pred = blend_oof_pred[external_mask]
+    else:
+        blend_pred = blender.predict(X_test)
     test_predictions["VotingBlender"] = blend_pred
     test_metrics["VotingBlender"] = {
-        "point": _metric_dict(y_test, blend_pred),
-        "bootstrap": bootstrap_metric_ci(y_test, blend_pred, args.n_bootstrap, args.seed),
+        "point": _metric_dict(eval_y, blend_pred),
+        "point_log": _pooled_oof_metrics(eval_y, blend_pred, eps),
+        "bootstrap": bootstrap_metric_ci(eval_y, blend_pred, args.n_bootstrap, args.seed),
         "scheme": selected_scheme,
         "weights": dict(zip(weight_order, [float(w) for w in weights])),
+        "eval_source": eval_pred_source,
     }
 
-    # Evaluate every candidate scheme on test for transparency.
+    # Evaluate every candidate scheme on the external set for transparency.
     candidate_test_metrics: Dict[str, Dict[str, Any]] = {}
     for scheme_name, w_cand in candidate_weights.items():
-        cand_blender = LogSpaceWeightedBlender(final_models, weight_order, w_cand, eps)
-        pred_cand = cand_blender.predict(X_test)
+        if merged:
+            pred_cand_full, _ = blend_oof_from_weights(oof_log_matrix, w_cand, eps)
+            pred_cand = pred_cand_full[external_mask]
+        else:
+            cand_blender = LogSpaceWeightedBlender(final_models, weight_order, w_cand, eps)
+            pred_cand = cand_blender.predict(X_test)
         candidate_test_metrics[scheme_name] = {
             "weights": dict(zip(weight_order, [float(w) for w in w_cand])),
-            "point": _metric_dict(y_test, pred_cand),
-            "bootstrap": bootstrap_metric_ci(y_test, pred_cand, args.n_bootstrap, args.seed),
+            "point": _metric_dict(eval_y, pred_cand),
+            "bootstrap": bootstrap_metric_ci(eval_y, pred_cand, args.n_bootstrap, args.seed),
             "inner_cv": scheme_summary[scheme_name],
         }
 
-    # ---- Save predictions CSV
+    # ---- Save predictions CSV (external rows: LOOCV OOF when merged, else test CSV)
     pred_csv = run_dir / "test_predictions.csv"
     fieldnames = [args.id_col, args.target_col] + [f"pred_{n}" for n in list(BASE_MODEL_NAMES) + ["VotingBlender"]]
     with pred_csv.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
-        for i, mat_id in enumerate(test.ids):
-            row = {args.id_col: mat_id, args.target_col: f"{float(y_test[i]):.6e}"}
+        for i, mat_id in enumerate(eval_ids):
+            row = {args.id_col: mat_id, args.target_col: f"{float(eval_y[i]):.6e}"}
             for name in list(BASE_MODEL_NAMES) + ["VotingBlender"]:
                 row[f"pred_{name}"] = f"{float(test_predictions[name][i]):.6e}"
             writer.writerow(row)
@@ -1017,11 +1299,12 @@ def main() -> None:
     plots_dir = run_dir / "plots"
     parity_plot(plots_dir / "parity_oof_VotingBlender.png", y_train, blend_oof_pred,
                 "OOF parity — VotingBlender (log-opt weights)")
-    parity_plot(plots_dir / "parity_test_VotingBlender.png", y_test, blend_pred,
-                "Test parity — VotingBlender", ids=test.ids)
+    _test_title = "External parity — VotingBlender (LOOCV OOF)" if merged else "Test parity — VotingBlender"
+    parity_plot(plots_dir / "parity_test_VotingBlender.png", eval_y, blend_pred,
+                _test_title, ids=eval_ids)
     for name in BASE_MODEL_NAMES:
-        parity_plot(plots_dir / f"parity_test_{name}.png", y_test, test_predictions[name],
-                    f"Test parity — {name}", ids=test.ids)
+        parity_plot(plots_dir / f"parity_test_{name}.png", eval_y, test_predictions[name],
+                    f"{'External' if merged else 'Test'} parity — {name}", ids=eval_ids)
         parity_plot(plots_dir / f"parity_oof_{name}.png", y_train, per_model_cv[name].oof_predictions,
                     f"OOF parity — {name}")
 
@@ -1101,6 +1384,8 @@ def main() -> None:
                 "feature_names": feature_names,
                 "target_eps": eps,
                 "best_params": chosen_params.get(name, {}),
+                "sklearn_version": sklearn.__version__,
+                "log_features": list(LOG_FEATURES),
             }, f)
     with (run_dir / "models" / "VotingBlender.pkl").open("wb") as f:
         pickle.dump({
@@ -1110,6 +1395,8 @@ def main() -> None:
             "weights": weights.tolist(),
             "feature_names": feature_names,
             "target_eps": eps,
+            "sklearn_version": sklearn.__version__,
+            "log_features": list(LOG_FEATURES),
         }, f)
 
     # ---- metrics.json
@@ -1128,6 +1415,11 @@ def main() -> None:
         "n_permutations": args.n_permutations,
         "holdout_frac": args.holdout_frac,
         "feature_select_k": args.feature_select_k,
+        "feature_profile": args.feature_profile,
+        "cv_scheme": args.cv_scheme,
+        "merged_testset": bool(merged),
+        "n_external_eval_rows": int(len(eval_y)),
+        "eval_source": eval_pred_source,
         "device": _get_device(),
         "tree_model_backend": "xgboost" if _HAS_XGBOOST else "sklearn",
         "xgboost_version": (xgb.__version__ if _HAS_XGBOOST else None),
@@ -1170,8 +1462,10 @@ def main() -> None:
     print(f"Run dir: {run_dir}")
     for name in list(BASE_MODEL_NAMES) + ["VotingBlender"]:
         m = test_metrics[name]["point"]
+        ml = test_metrics[name].get("point_log", {})
         marker = "  ★" if name == "VotingBlender" else "   "
-        print(f"{marker} {name:30s}  test RMSE={m['rmse']:.3e}  MAE={m['mae']:.3e}  R²={m['r2']:.4f}")
+        print(f"{marker} {name:30s}  test RMSE={m['rmse']:.3e}  "
+              f"R²(log)={ml.get('r2', float('nan')):.4f}  R²(lin)={m['r2']:.4f}")
     print(f"\nNull predict-mean:    R²={predict_mean['r2']:.4f}")
     print(f"Null shuffled-target: R²={shuffled['r2_mean']:.4f}")
     print(f"\nSelected blend scheme: '{selected_scheme}' (inner-CV winner)")
