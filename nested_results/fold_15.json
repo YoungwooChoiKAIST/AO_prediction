@@ -1,0 +1,99 @@
+{
+  "held_out_index": 15,
+  "training_indices": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36
+  ],
+  "seed": 57,
+  "parameters": {
+    "RidgeCV": {
+      "alpha": 3.9810717055349856
+    },
+    "GaussianProcessRegressor": {},
+    "RandomForestRegressor": {
+      "colsample_bynode": 0.5,
+      "max_depth": 6,
+      "min_child_weight": 2.0,
+      "n_estimators": 240,
+      "subsample": 0.9
+    },
+    "GradientBoostingRegressor": {
+      "learning_rate": 0.05,
+      "max_depth": 1,
+      "min_child_weight": 2.0,
+      "n_estimators": 200,
+      "subsample": 1.0
+    }
+  },
+  "scheme": "equal",
+  "weights": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "scheme_scores": {
+    "equal": {
+      "log_rmse_mean": 0.20534510012436763,
+      "log_rmse_std": 0.05791662040011118,
+      "n_folds": 5
+    },
+    "inverse_log_rmse": {
+      "log_rmse_mean": 0.2043434273899364,
+      "log_rmse_std": 0.0578031273235534,
+      "n_folds": 5
+    },
+    "slsqp": {
+      "log_rmse_mean": 0.20979646122278428,
+      "log_rmse_std": 0.04634756097840184,
+      "n_folds": 5
+    },
+    "slsqp_l2": {
+      "log_rmse_mean": 0.20134776043036445,
+      "log_rmse_std": 0.054329748700146625,
+      "n_folds": 5
+    }
+  },
+  "observed": 2.9399999999999998e-24,
+  "prediction": 3.519252809826536e-24,
+  "base_predictions": {
+    "RidgeCV": 4.0252048605145014e-24,
+    "GaussianProcessRegressor": 3.569973201873857e-24,
+    "RandomForestRegressor": 3.204724550494109e-24,
+    "GradientBoostingRegressor": 3.330874058861169e-24
+  }
+}

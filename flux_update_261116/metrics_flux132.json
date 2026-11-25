@@ -1,0 +1,199 @@
+{
+  "PLAVIS": {
+    "pred_VotingBlender": {
+      "n": 4,
+      "r2_log": -6.94651095008248,
+      "r2_linear": -3.550316737283559,
+      "rmse": 9.772920453565464e-25,
+      "mae": 9.331510533437145e-25,
+      "median_fold_error": 1.625257521270498,
+      "within2": 4
+    },
+    "pred_RidgeCV": {
+      "n": 4,
+      "r2_log": -0.7112545635847529,
+      "r2_linear": -0.24553047622175028,
+      "rmse": 5.113058117225253e-25,
+      "mae": 4.516427680033817e-25,
+      "median_fold_error": 1.2398827825720329,
+      "within2": 4
+    },
+    "pred_GaussianProcessRegressor": {
+      "n": 4,
+      "r2_log": -8.105405864286839,
+      "r2_linear": -3.761804196640366,
+      "rmse": 9.997451744982143e-25,
+      "mae": 9.51055873591938e-25,
+      "median_fold_error": 1.668522918832356,
+      "within2": 4
+    },
+    "pred_RandomForestRegressor": {
+      "n": 4,
+      "r2_log": -12.725203138725197,
+      "r2_linear": -6.572756281157243,
+      "rmse": 1.260754537306163e-24,
+      "mae": 1.196626976143106e-24,
+      "median_fold_error": 1.7505981493448783,
+      "within2": 3
+    },
+    "pred_GradientBoostingRegressor": {
+      "n": 4,
+      "r2_log": -10.85068911620712,
+      "r2_linear": -4.498465026398735,
+      "rmse": 1.0742968031618093e-24,
+      "mae": 1.028393693003842e-24,
+      "median_fold_error": 1.7126865341180073,
+      "within2": 3
+    },
+    "pred_ArithmeticMean": {
+      "n": 4,
+      "r2_log": -0.15640316223131268,
+      "r2_linear": -0.18739501524314162,
+      "rmse": 4.99230557808184e-25,
+      "mae": 3.184771252531858e-25,
+      "median_fold_error": 1.0630772653205618,
+      "within2": 4
+    },
+    "pred_GeometricMean": {
+      "n": 4,
+      "r2_log": -7.448446110139868,
+      "r2_linear": -4.538430943611774,
+      "rmse": 1.0781940290050529e-24,
+      "mae": 9.760148280095619e-25,
+      "median_fold_error": 1.4687948888696551,
+      "within2": 3
+    }
+  },
+  "Pooled": {
+    "pred_VotingBlender": {
+      "n": 5,
+      "r2_log": -0.23233189483402428,
+      "r2_linear": -0.34927230772672657,
+      "rmse": 9.447626006935012e-25,
+      "mae": 9.06830903579085e-25,
+      "median_fold_error": 1.656905204061823,
+      "within2": 5
+    },
+    "pred_RidgeCV": {
+      "n": 5,
+      "r2_log": 0.46501076239933736,
+      "r2_linear": 0.5140227713377425,
+      "rmse": 5.669971155156553e-25,
+      "mae": 5.11206724236979e-25,
+      "median_fold_error": 1.2661856367882995,
+      "within2": 5
+    },
+    "pred_GaussianProcessRegressor": {
+      "n": 5,
+      "r2_log": -0.2774924048918579,
+      "r2_linear": -0.3540062170416156,
+      "rmse": 9.464184949319782e-25,
+      "mae": 8.994921917490719e-25,
+      "median_fold_error": 1.7306325676107772,
+      "within2": 5
+    },
+    "pred_RandomForestRegressor": {
+      "n": 5,
+      "r2_log": -0.7876542828275943,
+      "r2_linear": -1.0805747379507809,
+      "rmse": 1.1731797280571126e-24,
+      "mae": 1.1020420877905483e-24,
+      "median_fold_error": 1.7627410058621722,
+      "within2": 4
+    },
+    "pred_GradientBoostingRegressor": {
+      "n": 5,
+      "r2_log": -0.8442580940938993,
+      "r2_linear": -0.7378058182050535,
+      "rmse": 1.0721943464785755e-24,
+      "mae": 1.035463547626941e-24,
+      "median_fold_error": 1.8992121214323254,
+      "within2": 3
+    },
+    "pred_ArithmeticMean": {
+      "n": 5,
+      "r2_log": -0.1082381808365136,
+      "r2_linear": -0.03536716262184769,
+      "rmse": 8.275992395298274e-25,
+      "mae": 5.664018476226961e-25,
+      "median_fold_error": 1.1060167385035562,
+      "within2": 4
+    },
+    "pred_GeometricMean": {
+      "n": 5,
+      "r2_log": -0.2700478106616724,
+      "r2_linear": -0.589980764110779,
+      "rmse": 1.0255783033784575e-24,
+      "mae": 9.368945103957692e-25,
+      "median_fold_error": 1.4789245087928944,
+      "within2": 4
+    }
+  },
+  "rounded_label_diagnostic": {
+    "PLAVIS": {
+      "n": 4,
+      "r2_log": -7.035613085854777,
+      "r2_linear": -3.5947191298910983,
+      "rmse": 9.76247722413559e-25,
+      "mae": 9.329048035753722e-25,
+      "median_fold_error": 1.6254398515834882,
+      "within2": 4
+    },
+    "Pooled": {
+      "n": 5,
+      "r2_log": -0.23355406487363384,
+      "r2_linear": -0.35124859608916603,
+      "rmse": 9.43867566236652e-25,
+      "mae": 9.065975401280475e-25,
+      "median_fold_error": 1.6593764834060134,
+      "within2": 5
+    }
+  },
+  "adopted_flux": 1320000000000000.0,
+  "fluence": 1.9008e+19,
+  "baselines": {
+    "ArithmeticMean": 2.506918918918919e-24,
+    "GeometricMean": 1.7292314217587803e-24
+  },
+  "MS": {
+    "pred_VotingBlender": {
+      "prediction": 1.7503684863387487e-24,
+      "fold_error": 1.8447880952118652
+    },
+    "pred_RidgeCV": {
+      "prediction": 1.6982807309895496e-24,
+      "fold_error": 1.7898905855020644
+    },
+    "pred_GaussianProcessRegressor": {
+      "prediction": 1.6420556461957892e-24,
+      "fold_error": 1.7306325676107772
+    },
+    "pred_RandomForestRegressor": {
+      "prediction": 1.6725207161984992e-24,
+      "fold_error": 1.7627410058621722
+    },
+    "pred_GradientBoostingRegressor": {
+      "prediction": 2.012561147937519e-24,
+      "fold_error": 2.12112413790483
+    },
+    "pred_ArithmeticMean": {
+      "prediction": 2.506918918918919e-24,
+      "fold_error": 2.6421489037183203
+    },
+    "pred_GeometricMean": {
+      "prediction": 1.7292314217587803e-24,
+      "fold_error": 1.8225108402171681
+    }
+  },
+  "witness_check": {
+    "mean": 1319784397700291.8,
+    "sample_sd": 207296440204504.25,
+    "adopted_rounded_mean": 1320000000000000.0
+  },
+  "hashes": {
+    "Manuscript_Youngwoo Choi_261115_DK.docx": "4fc0fffa3b23b8757b4519820636d969657824b039c8129ef1abed7f267000f6",
+    "Supplementary Information_Youngwoo Choi_261115_DK.docx": "d4dbb507b4a51c5a02c59e4555c316ba968b76a1018c8d607884b812e8c93e34",
+    "trained_model(updated)/VotingBlender.pkl": "dcc6be67a3cdad4bb7419addc02f4dcf70a0a7a30b0b945684615341a9785dfb",
+    "ml_code(updated)/validation(experimental).csv": "7f493d56df89953b56657a4da2c6705d1fb55d04d2c317c6a6db2e9f42051849"
+  }
+}
