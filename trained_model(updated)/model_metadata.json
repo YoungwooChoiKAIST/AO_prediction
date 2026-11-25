@@ -1,0 +1,94 @@
+{
+  "source_run": "train and prediction result(updated)\\runs\\20261019_211304",
+  "config": {
+    "dataset": "training.csv",
+    "testset": "validation(post-MISSE-2).csv",
+    "target_col": "MISSE-2 erosion yield (cm^3/atom)",
+    "n_train_rows": 37,
+    "n_test_rows": 9,
+    "n_features": 14,
+    "log_features": [
+      "Volume Resistivity [ohm-cm]"
+    ],
+    "feature_selection_scope": "none_fixed_full_schema",
+    "evaluation_scope": "legacy_protocol_blend_selection_conditioned_not_fully_nested",
+    "final_tree_parameter_source": "first_outer_fold_inner_search_as_in_original_protocol",
+    "feature_update_note": "All nine physical properties plus five ratios; log10 resistivity before fold-fitted imputation/scaling.",
+    "feature_names": [
+      "Density [g/cm3]",
+      "Mass fraction of polymer that is ash",
+      "Volume Resistivity [ohm-cm]",
+      "Oxygen Index [%]",
+      "Glass Transition Temp [C]",
+      "Outgassing - Total Mass Loss [%]",
+      "CTE, linear [µm/m-°C]",
+      "Ultimate Tensile Strength [MPa]",
+      "Specific Heat Capacity [J/kg-K]",
+      "H/C ratio",
+      "O/C ratio",
+      "N/C ratio",
+      "F/C ratio",
+      "Other/C ratio"
+    ],
+    "seed": 42,
+    "n_splits": 5,
+    "n_repeats": 5,
+    "n_bootstrap": 2000,
+    "n_permutations": 30,
+    "holdout_frac": 0.2,
+    "feature_select_k": 0,
+    "feature_profile": "lean_ratio",
+    "cv_scheme": "loo",
+    "merged_testset": false,
+    "n_external_eval_rows": 9,
+    "eval_source": "holdout-test-csv",
+    "device": "cpu",
+    "tree_model_backend": "xgboost",
+    "xgboost_version": "2.1.4",
+    "target_eps": 0.0,
+    "target_transform_note": null,
+    "ridge_alpha": 2.5118864315095824,
+    "best_params": {
+      "RidgeCV": {},
+      "GaussianProcessRegressor": {},
+      "RandomForestRegressor": {
+        "colsample_bynode": 0.5,
+        "max_depth": 10,
+        "min_child_weight": 1.0,
+        "n_estimators": 120,
+        "subsample": 0.7
+      },
+      "GradientBoostingRegressor": {
+        "learning_rate": 0.05,
+        "max_depth": 1,
+        "min_child_weight": 1.0,
+        "n_estimators": 400,
+        "subsample": 1.0
+      }
+    }
+  },
+  "blend": {
+    "selected_scheme": "equal",
+    "weight_order": [
+      "RidgeCV",
+      "GaussianProcessRegressor",
+      "RandomForestRegressor",
+      "GradientBoostingRegressor"
+    ],
+    "weights": [
+      0.25,
+      0.25,
+      0.25,
+      0.25
+    ]
+  },
+  "versions": {
+    "python": "3.11.16",
+    "numpy": "1.26.4",
+    "pandas": "2.2.3",
+    "scipy": "1.13.1",
+    "sklearn": "1.5.1",
+    "xgboost": "2.1.4",
+    "matplotlib": "3.11.1"
+  }
+}
